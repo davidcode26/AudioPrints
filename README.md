@@ -171,7 +171,7 @@ sh test/run.sh
 
 ## Where it lives
 
-AudioPrints is developed inside [Tape Deck](https://github.com/davidcode26/TapeDeck), in `components/audioprints`, and this repository is a copy of that folder. Tape Deck's own tests use it far more than the tests here do.
+AudioPrints was made for [Tape Deck](https://github.com/davidcode26/TapeDeck), which includes this repository as a git submodule in `components/audioprints`. Tape Deck's own tests use it far more than the tests here do.
 
 ## License
 
