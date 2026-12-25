@@ -22,7 +22,7 @@ It is not a service that knows every song in the world. It knows the songs you g
 - **Lyrics in time with the room.** AudioPrints says where in the song the sound is, to about a tenth of a second, and keeps following it. Tape Deck uses that to light up the right line of the song's lyrics while somebody else's speaker plays it: karaoke without pressing play.
 - **Tidy a music library.** Two files are the same recording if their prints fit: the MP3 and the FLAC of one song, the same album in two folders, two transfers of one tape. Tape Deck shows such a song once and picks the best file. Remixes, edits and live versions stay songs of their own.
 - **Sync between devices.** File names and tags differ from device to device; the sound doesn't. Tape Deck gives each song an ID that comes from its print, so play counts, history and playlists of a phone, a computer and several decks meet at the same song. A print is small enough to send along: about 9 KB a song.
-- **Recognize songs you don't have here.** A device that holds only the prints could still name the songs: 50,000 songs are about 570 MB of prints. Tape Deck doesn't do this yet.
+- **Recognize songs you don't have here.** A device that holds only the prints can still name the songs: 50,000 songs are about 570 MB of prints. Tape Deck does this in a group of devices: each gets the prints of the songs the others hold, and names those songs without having their files.
 
 ## How it works
 
