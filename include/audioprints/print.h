@@ -50,7 +50,7 @@ typedef int  (*print_read_t)(void *arg, uint32_t song, int step, int n, uint8_t 
 /* The same recording in another length, or a copy: not a rival. NULL: there are none */
 typedef bool (*print_kin_t)(void *arg, uint32_t a, uint32_t b);
 
-print_find_t *print_find_create(void);                       /* about 45 KB */
+print_find_t *print_find_create(void);                       /* about 30 KB, and 90 KB that may be slower memory */
 void print_find_destroy(print_find_t *f);
 void print_find_start(print_find_t *f);
 /* Right after that, when what is given to it first was heard before: nobody knows when the song that is on now began. The search begins with
@@ -79,14 +79,15 @@ int  print_find_places(const print_find_t *f, const print_hit_t *best, const uin
 /* The song that was found, from there on: sound is contiguous, so each step heard only has to be like the next step of the song, and
  * no place is looked for any more. */
 typedef struct {
-    float mean[TONES];
+    float mean[TONES], usual[TONES];                         /* of what is heard, and of the song, lately: only what changes is compared */
     float both[TONES_STEP], heard[TONES_STEP], song[TONES_STEP];             /* for each phase: products and squares, the older the less */
     int   n;
 } print_go_t;
-void  print_go_start(print_go_t *g, const print_find_t *f);                  /* f: that found it */
+/* f: that found it; its: the song's print; at: the place, of print_find_places */
+void  print_go_start(print_go_t *g, const print_find_t *f, const uint8_t *its, int steps, int at);
 /* A value, and the step of the song it belongs to; t: values since the song began. Returns how like the last 6 s or so were:
- * PRINT_GOES_ON and more if it is still that song. Another song has that much in 1 of 100 moments. PRINT_IS_BACK: it is on again, after a
- * minute at most in which nothing fitted. Of 100 other songs 3 have that much at some moment of a minute */
+ * PRINT_GOES_ON and more if it is still that song. Another song has that much in 1 to 3 of 1,000 moments. PRINT_IS_BACK: it is on again, after a
+ * minute at most in which nothing fitted. Another song has that much in 1 of 10,000 moments */
 #define PRINT_GOES_ON 0.25f
 #define PRINT_IS_BACK 0.35f
 float print_go(print_go_t *g, const float v[TONES], const uint8_t step[PRINT_STEP], uint32_t t);

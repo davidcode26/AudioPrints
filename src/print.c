@@ -28,18 +28,19 @@ static void *alloc(size_t n)
 #define PHASES  TONES_STEP
 #define WINDOW  (PRINT_LONG + 64)           /* steps of the song at hand */
 #define RANGE   0.5f
-#define SAME    0.8f                        /* a room and a speaker make some tones louder all the time: so much of each tone's */
-#define GAIN    244.0f                      /* average is taken out of what is heard */
+#define GAIN    200.0f
+#define SONG_LEAST 0.1f                     /* so much of a song counts as change at least: where nothing changes anything would fit */
 #define EARLY   (PRINT_FIRST * PHASES)
 
-typedef struct { int32_t score; uint32_t song; int16_t at; uint8_t phase, upto; } spot_t;
+/* What is needed of the song's side at a place, besides the products: with it both averages can be taken out at any time */
+typedef struct { int32_t square; int16_t sum[TONES]; } side_t;
+typedef struct { float like; int32_t score; uint32_t song; int16_t at; uint8_t phase, upto; side_t y; } spot_t;
 
 struct print_find {
     _Alignas(16) int8_t clip[PHASES][PRINT_LONG * WIDE + 16]; /* each phase begins 0.12 s later: one fits the song's steps to 0.06 s */
     _Alignas(16) int8_t song[WINDOW * WIDE + 16];
-    float    early[EARLY][TONES];
     float    sum[TONES];
-    double   square[PRINT_LONG + 1];        /* of the first phase, up to each step */
+    float    x[PHASES][TONES], change[PHASES];  /* of what is compared, of each phase: the average of each tone, and how much it changes */
     int      heard;                         /* values in all */
     int      len;                           /* steps that this part compares, but for the first `old` */
     int      old;
@@ -49,7 +50,7 @@ struct print_find {
     uint32_t id;
     spot_t   each[PRINT_EACH];              /* of the song at hand, best first */
     int      eachs;
-    spot_t   spot[PRINT_SPOTS];             /* a heap: the worst is the first */
+    spot_t  *spot;                          /* PRINT_SPOTS, a heap: the worst is the first */
     int      spots, keep;
 };
 
@@ -124,15 +125,20 @@ int32_t print_sum(const int8_t *a, const int8_t *b, int n) { return print_sum_pl
 print_find_t *print_find_create(void)
 {
     print_find_t *f = ALLOC(sizeof *f);
-    if (f) print_find_start(f);
+    if (!f) return NULL;
+    memset(f, 0, sizeof *f);
+    if (!(f->spot = ALLOC_BIG(PRINT_SPOTS * sizeof *f->spot))) { FREE(f); return NULL; }
+    print_find_start(f);
     return f;
 }
 
-void print_find_destroy(print_find_t *f) { if (f) FREE(f); }
+void print_find_destroy(print_find_t *f) { if (f) { FREE(f->spot); FREE(f); } }
 
 void print_find_start(print_find_t *f)
 {
+    spot_t *const spot = f->spot;
     memset(f, 0, sizeof *f);
+    f->spot = spot;
     f->keep = PRINT_SPOTS;
 }
 
@@ -140,29 +146,54 @@ void print_find_old(print_find_t *f, int steps) { f->old = steps > 0 ? steps : 0
 
 int print_find_steps(const print_find_t *f) { return f->heard < EARLY ? 0 : f->heard / PHASES; }
 
-static void put_down(print_find_t *f, int n, const float v[TONES], int heard)
-{
-    int8_t *o = f->clip[n % PHASES] + n / PHASES * WIDE;
-    int square = 0;
-    for (int i = 0; i < TONES; i++) {
-        const float x = (v[i] - SAME * f->sum[i] / (float)heard) * GAIN;
-        o[i] = (int8_t)(x > 127 ? 127 : x < -127 ? -127 : lrintf(x));
-        square += o[i] * o[i];
-    }
-    if (n % PHASES == 0) f->square[n / PHASES + 1] = f->square[n / PHASES] + square;
-}
-
-/* The average must be known first, so the first values wait */
 void print_find_heard(print_find_t *f, const float v[TONES])
 {
     const int n = f->heard;
     if (n >= PRINT_LONG * PHASES) return;
-    for (int i = 0; i < TONES; i++) f->sum[i] += v[i];
+    int8_t *o = f->clip[n % PHASES] + n / PHASES * WIDE;
+    for (int i = 0; i < TONES; i++) {
+        const float x = v[i] * GAIN;
+        f->sum[i] += v[i];
+        o[i] = (int8_t)(x > 127 ? 127 : x < -127 ? -127 : lrintf(x));
+    }
     f->heard++;
-    if (n >= EARLY) { put_down(f, n, v, n + 1); return; }
-    memcpy(f->early[n], v, sizeof f->early[n]);
-    if (n == EARLY - 1) for (int i = 0; i < EARLY; i++) put_down(f, i, f->early[i], EARLY);
 }
+
+/* ---- how alike ----
+ * Only what changes is compared, on both sides: what is always there, a drone, a steady beat, or what the room and the speaker make
+ * louder, is as good as the same in many songs. With a fifth of it left in, as it was before, songs that hardly change were lost among them.
+ * So both averages are taken out: the correlation of the two, over all tones. 1: the same */
+
+static float change_of(const int8_t *x, int n, float mean[TONES])
+{
+    int32_t sum[TONES] = { 0 }, square = 0;
+    for (int t = 0; t < n; t++, x += WIDE) for (int i = 0; i < TONES; i++) { sum[i] += x[i]; square += x[i] * x[i]; }
+    float all = (float)square;
+    for (int i = 0; i < TONES; i++) { mean[i] = (float)sum[i] / (float)n; all -= mean[i] * (float)sum[i]; }
+    return all > 1 ? all : 1;
+}
+
+static void side_put(side_t *y, const int8_t *step, int way)               /* way -1: takes it out again */
+{
+    for (int i = 0; i < TONES; i++) { y->sum[i] = (int16_t)(y->sum[i] + way * step[i]); y->square += way * step[i] * step[i]; }
+}
+
+static float change_in(const side_t *y, int n)                               /* 0: there is nothing */
+{
+    float own = 0;
+    for (int i = 0; i < TONES; i++) own += (float)y->sum[i] * (float)y->sum[i];
+    const float most = (float)y->square, its = most - own / (float)n;
+    return its > SONG_LEAST * most ? its : SONG_LEAST * most;
+}
+
+static float like_of(int32_t score, const float mean[TONES], float change, const side_t *y, float its)
+{
+    float both = 0;
+    for (int i = 0; i < TONES; i++) both += mean[i] * (float)y->sum[i];
+    return its > 0 ? ((float)score - both) / sqrtf(change * its) : 0;
+}
+
+static float fits(int32_t score, const float mean[TONES], float change, const side_t *y, int n) { return like_of(score, mean, change, y, change_in(y, n)); }
 
 /* ---- the places that are kept ---- */
 
@@ -170,8 +201,8 @@ static void sink(spot_t *h, int n, int i)
 {
     const spot_t s = h[i];
     for (int c; (c = 2 * i + 1) < n; i = c) {
-        if (c + 1 < n && h[c + 1].score < h[c].score) c++;
-        if (h[c].score >= s.score) break;
+        if (c + 1 < n && h[c + 1].like < h[c].like) c++;
+        if (h[c].like >= s.like) break;
         h[i] = h[c];
     }
     h[i] = s;
@@ -182,9 +213,9 @@ static void keep(print_find_t *f, const spot_t *s)
     spot_t *h = f->spot;
     if (f->spots < f->keep) {
         int i = f->spots++;
-        for (; i && h[(i - 1) / 2].score > s->score; i = (i - 1) / 2) h[i] = h[(i - 1) / 2];
+        for (; i && h[(i - 1) / 2].like > s->like; i = (i - 1) / 2) h[i] = h[(i - 1) / 2];
         h[i] = *s;
-    } else if (s->score > h[0].score) {
+    } else if (s->like > h[0].like) {
         h[0] = *s;
         sink(h, f->spots, 0);
     }
@@ -199,7 +230,7 @@ static int by_place(const void *a, const void *b)
 static int by_score(const void *a, const void *b)
 {
     const spot_t *x = a, *y = b;
-    return x->score != y->score ? (x->score < y->score ? -1 : 1) : by_place(a, b);
+    return x->like != y->like ? (x->like < y->like ? -1 : 1) : by_place(a, b);
 }
 
 static void unpack(int8_t *o, const uint8_t *step)
@@ -220,6 +251,7 @@ bool print_find_part(print_find_t *f, print_read_t read, void *arg)
     if (len < PRINT_FIRST) return false;
     if (len == f->len) return true;
     f->len = len;
+    for (int p = 0; p < PHASES; p++) f->change[p] = change_of(f->clip[p] + f->old * WIDE, len - f->old, f->x[p]);
     qsort(f->spot, (size_t)f->spots, sizeof *f->spot, by_place);          /* the card is read from front to back */
     uint8_t raw[8 * PRINT_STEP];
     _Alignas(16) int8_t wide[8 * WIDE + 16];
@@ -234,11 +266,12 @@ bool print_find_part(print_find_t *f, print_read_t read, void *arg)
             }
             n = read(arg, s->song, at, n, raw);
             if (n <= 0) break;                                            /* and after it */
-            for (int k = 0; k < n; k++) unpack(wide + k * WIDE, raw + k * PRINT_STEP);
+            for (int k = 0; k < n; k++) { unpack(wide + k * WIDE, raw + k * PRINT_STEP); side_put(&s->y, wide + k * WIDE, 1); }
             s->score += print_sum(f->clip[s->phase] + s->upto * WIDE, wide, n * (WIDE / 16));
             s->upto += (uint8_t)n;
         }
         s->upto = (uint8_t)len;
+        s->like = fits(s->score, f->x[s->phase], f->change[s->phase], &s->y, len - f->old);
     }
     if (f->all) f->keep = f->keep / 2 < PRINT_FEW ? PRINT_FEW : f->keep / 2;
     qsort(f->spot, (size_t)f->spots, sizeof *f->spot, by_score);          /* worst first: that is a heap */
@@ -258,14 +291,21 @@ static void compare(print_find_t *f)
 {
     const int n = f->len - f->old;
     int at = 0;
-    for (; at + n <= f->have; at++)
+    side_t y = { 0 };
+    if (n <= f->have) for (int i = 0; i < n; i++) side_put(&y, f->song + i * WIDE, 1);
+    for (; at + n <= f->have; at++) {
+        const float its = change_in(&y, n);
         for (int p = 0; p < PHASES; p++) {
             const int32_t s = print_sum(f->clip[p] + f->old * WIDE, f->song + at * WIDE, n * (WIDE / 16));
-            if (s <= 0 || (f->eachs == PRINT_EACH && s <= f->each[PRINT_EACH - 1].score)) continue;
+            const float like = like_of(s, f->x[p], f->change[p], &y, its);
+            if (like <= 0 || (f->eachs == PRINT_EACH && like <= f->each[PRINT_EACH - 1].like)) continue;
             int i = f->eachs < PRINT_EACH ? f->eachs++ : PRINT_EACH - 1;
-            for (; i && f->each[i - 1].score < s; i--) f->each[i] = f->each[i - 1];
-            f->each[i] = (spot_t){ s, f->id, (int16_t)(f->from + at - f->old), (uint8_t)p, (uint8_t)f->len };
+            for (; i && f->each[i - 1].like < like; i--) f->each[i] = f->each[i - 1];
+            f->each[i] = (spot_t){ like, s, f->id, (int16_t)(f->from + at - f->old), (uint8_t)p, (uint8_t)f->len, y };
         }
+        side_put(&y, f->song + at * WIDE, -1);
+        if (at + n < f->have) side_put(&y, f->song + (at + n) * WIDE, 1);
+    }
     f->have -= at;
     f->from += at;
     memmove(f->song, f->song + at * WIDE, (size_t)f->have * WIDE);
@@ -295,6 +335,9 @@ void print_find_song(print_find_t *f, uint32_t song)
     if (!f->len) return;
     f->open = true;
     f->id = song;
+    int n = 0;                                               /* looked at before, by less: its places are found anew */
+    for (int i = 0; i < f->spots; i++) if (f->spot[i].song != song) f->spot[n++] = f->spot[i];
+    if (n < f->spots) { f->spots = n; qsort(f->spot, (size_t)n, sizeof *f->spot, by_score); }
     f->eachs = f->have = 0;
     f->from = PRINT_LEAST - (f->len - f->old);
     silence(f, f->len - f->old - PRINT_LEAST);
@@ -319,10 +362,9 @@ int print_find_best(print_find_t *f, print_hit_t out[PRINT_BEST], float *sure, p
 {
     finish(f);
     int n = 0;
-    const double all = f->len ? sqrt((f->len - f->old) * (f->square[f->len] - f->square[f->old])) * 30 : 0;   /* a step of a print is about 30 long */
-    for (int i = 0; i < f->spots && all > 0; i++) {
+    for (int i = 0; i < f->spots; i++) {
         const spot_t *s = &f->spot[i];
-        const float like = (float)(s->score / all);
+        const float like = s->like;
         int k = 0;
         while (k < n && out[k].song != s->song) k++;
         if (k < n && out[k].like >= like) continue;
@@ -344,20 +386,33 @@ int print_find_best(print_find_t *f, print_hit_t out[PRINT_BEST], float *sure, p
 }
 
 /* The other end: goes back into the older sound as far as that helps this song. What it is worth then: like, by how long that is */
-static float back(const print_find_t *f, print_hit_t *h, print_read_t read, void *arg)
+/* trim: only where it began, which may also be later than what was new when the search began, down to PRINT_FIRST steps ago */
+static float back(const print_find_t *f, print_hit_t *h, print_read_t read, void *arg, bool trim)
 {
-    const double end = f->square[f->len], had = end - f->square[f->old];
-    double score = h->like * sqrt((f->len - f->old) * had), best = had > 0 ? score / sqrt(had) : 0;
-    for (int t = f->old - 1; read && t >= 0 && h->at + t >= 0; t--) {
-        uint8_t raw[PRINT_STEP];
-        _Alignas(16) int8_t wide[WIDE + 16];
-        if (read(arg, h->song, h->at + t, 1, raw) != 1) break;
-        unpack(wide, raw);
-        score += print_sum(f->clip[h->phase] + t * WIDE, wide, WIDE / 16) / 30.0;
-        const double now = end > f->square[t] ? score / sqrt(end - f->square[t]) : 0;
-        if (now > best) { best = now; h->from = t; }
+    float best = trim ? 0 : h->like * sqrtf((float)(f->len - f->old));
+    if ((f->old || trim) && read) {
+        uint8_t raw[PRINT_LONG * PRINT_STEP];
+        const int first = h->at < 0 ? -h->at : 0, n = first < f->len ? read(arg, h->song, h->at + first, f->len - first, raw) : 0;
+        const int8_t *x = f->clip[h->phase];
+        side_t y = { 0 };
+        int32_t score = 0, sum[TONES] = { 0 }, square = 0;
+        for (int t = f->len - 1; t >= first; t--) {
+            _Alignas(16) int8_t wide[WIDE + 16] = { 0 };
+            if (t - first < n) unpack(wide, raw + (t - first) * PRINT_STEP);
+            else if (t < f->old) break;
+            side_put(&y, wide, 1);
+            score += print_sum(x + t * WIDE, wide, WIDE / 16);
+            for (int i = 0; i < TONES; i++) { const int v = x[t * WIDE + i]; sum[i] += v; square += v * v; }
+            const int len = f->len - t;
+            if (trim ? len < PRINT_FIRST : t >= f->old) continue;
+            float mean[TONES], change = (float)square;
+            for (int i = 0; i < TONES; i++) { mean[i] = (float)sum[i] / (float)len; change -= mean[i] * (float)sum[i]; }
+            const float now = fits(score, mean, change > 1 ? change : 1, &y, len) * sqrtf((float)len);
+            if (now > best) { best = now; h->from = t; }
+        }
     }
-    h->like = (float)(best / sqrt(f->len - h->from));
+    if (trim) return 0;
+    h->like = best / sqrtf((float)(f->len - h->from));
     return h->like * weight(f->len - h->from);
 }
 
@@ -398,7 +453,7 @@ bool print_find_answer(print_find_t *f, print_hit_t *out, print_read_t read, pri
     const int n = print_find_best(f, best, NULL, NULL, NULL);
     for (int i = 0; i < n; i++) {
         print_hit_t h = best[i];
-        const float w = back(f, &h, read, arg);
+        const float w = back(f, &h, read, arg, false);
         int k = i;
         for (; k && worth[k - 1] < w; k--) { best[k] = best[k - 1]; worth[k] = worth[k - 1]; }
         best[k] = h;
@@ -415,10 +470,12 @@ bool print_find_answer(print_find_t *f, print_hit_t *out, print_read_t read, pri
         const float like = beside(f, best, best + i, read, arg);
         if (like < PRINT_TWINS || (f->len < PRINT_FULL && !(lead > PRINT_SURE * sqrtf(1.02f - like)))) return false;
     }
+    back(f, best, read, arg, true);
     *out = best[0];
     return true;
 }
 
+static long clamp8(long v) { return v > 127 ? 127 : v < -127 ? -127 : v; }
 int print_find_places(const print_find_t *f, const print_hit_t *best, const uint8_t *its, int steps, int at[PRINT_PLACES])
 {
     const int len = f->len, from = best->from, first = -(len - 1), n = steps + len;       /* score[i]: with the listening's begin at step first + i */
@@ -428,10 +485,14 @@ int print_find_places(const print_find_t *f, const print_hit_t *best, const uint
     int32_t *score = n > len && from < len ? ALLOC((size_t)n * sizeof *score) : NULL;
     if (!score) return k;
     memset(score, 0, (size_t)n * sizeof *score);
+    _Alignas(16) int8_t x[PRINT_LONG * WIDE + 16];           /* what is heard without its average */
+    float mean[TONES];
+    change_of(f->clip[best->phase] + from * WIDE, len - from, mean);
+    for (int t = from; t < len; t++) for (int i = 0; i < WIDE; i++) x[t * WIDE + i] = (int8_t)(i < TONES ? clamp8(f->clip[best->phase][t * WIDE + i] - lrintf(mean[i])) : 0);
     for (int s = 0; s < steps; s++) {
         _Alignas(16) int8_t wide[WIDE + 16];
         unpack(wide, its + s * PRINT_STEP);
-        for (int t = from; t < len; t++) score[s - t - first] += print_sum(f->clip[best->phase] + t * WIDE, wide, WIDE / 16);
+        for (int t = from; t < len; t++) score[s - t - first] += print_sum(x + t * WIDE, wide, WIDE / 16);
     }
     const int b = best->at - first;
     like[0] = b >= 0 && b < n ? score[b] : 0;
@@ -451,25 +512,37 @@ int print_find_places(const print_find_t *f, const print_hit_t *best, const uint
     return k;
 }
 
-void print_go_start(print_go_t *g, const print_find_t *f)
+#define GO_MEAN 24                                          /* steps, 12 s: what is usual lately. After a break in the song it is something else */
+void print_go_start(print_go_t *g, const print_find_t *f, const uint8_t *its, int steps, int at)
 {
     memset(g, 0, sizeof *g);
-    g->n = f->heard;
-    for (int i = 0; i < TONES && g->n; i++) g->mean[i] = f->sum[i] / (float)g->n;
+    const int len = f->heard / PHASES;
+    int32_t heard[TONES] = { 0 }, song[TONES] = { 0 };
+    int n = 0;
+    for (int t = len > GO_MEAN ? len - GO_MEAN : 0; t < len; t++) {
+        if (at + t < 0 || at + t >= steps) continue;
+        int8_t w[WIDE];
+        unpack(w, its + (at + t) * PRINT_STEP);
+        for (int i = 0; i < TONES; i++) { song[i] += w[i]; for (int p = 0; p < PHASES; p++) heard[i] += f->clip[p][t * WIDE + i]; }
+        n++;
+    }
+    for (int i = 0; i < TONES && n; i++) { g->mean[i] = (float)heard[i] / (GAIN * PHASES * (float)n); g->usual[i] = (float)song[i] / (float)n; }
+    g->n = n * PHASES;
 }
 
 float print_go(print_go_t *g, const float v[TONES], const uint8_t step[PRINT_STEP], uint32_t t)
 {
-    const float keep = 1 - 1 / 12.0f, slow = g->n < PRINT_FULL * PHASES ? 1 / (float)++g->n : 1.0f / (PRINT_FULL * PHASES);
+    const float keep = 1 - 1 / 12.0f, slow = g->n < GO_MEAN * PHASES ? 1 / (float)++g->n : 1.0f / (GO_MEAN * PHASES);
     int8_t w[WIDE];
     float xy = 0, xx = 0, yy = 0, best = 0;
     unpack(w, step);
     for (int i = 0; i < TONES; i++) {
         g->mean[i] += (v[i] - g->mean[i]) * slow;
-        const float x = (v[i] - SAME * g->mean[i]) * GAIN;
-        xy += x * w[i];
+        g->usual[i] += (w[i] - g->usual[i]) * slow;
+        const float x = v[i] - g->mean[i], y = w[i] - g->usual[i];
+        xy += x * y;
         xx += x * x;
-        yy += (float)(w[i] * w[i]);
+        yy += y * y;
     }
     const uint32_t p = t % PHASES;                           /* each moment counts the same, however loud a voice was in it */
     g->both[p] = g->both[p] * keep + (xx > 0 ? xy / sqrtf(xx) : 0);

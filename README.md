@@ -40,7 +40,7 @@ For large libraries, **rough prints** (3 bytes a second) pick the few songs wort
 |---|---|
 | A song's print | 18 bytes for each 0.48 s: about 9 KB for 4 minutes |
 | A rough print | 3 bytes for each 0.96 s: about 750 bytes a song |
-| Memory while listening | about 40 KB for the tones and 45 KB for the search |
+| Memory while listening | about 40 KB for the tones and 30 KB for the search, and 90 KB that may be slower |
 | Sound in | 16-bit samples, 8 to 192 kHz, any number of channels |
 | Needs | a C11 compiler and `libm`. No tables in the flash, single precision only |
 
@@ -55,7 +55,7 @@ Measured by Tape Deck's tests on a Mac, with a library of 1,085 songs and clips 
 | Wrong names among those 2,314 | 2 |
 | Copies of one recording found among 32,566 pairs of about one length | 36 of 36, none wrong |
 | The right song among the 30 that rough prints pick, with 57,505 prints, after 20 s | 57 of 58 clips |
-| Comparing one song of 4.5 minutes on the S31 (emulator, SIMD) | 1.6 ms whole, 0.3 ms rough |
+| Comparing one song of 4.5 minutes on the S31 (emulator, SIMD) | 1.6 ms whole, 0.3 ms rough. The whole one is from before the song's own average was taken out, too: it takes longer now, not measured yet |
 
 The limits were chosen with the same songs, so another library may do a little worse. All trials, also those that didn't work, are in Tape Deck's [SYNC.md](https://github.com/davidcode26/TapeDeck/blob/main/docs/SYNC.md), section 2a.
 
@@ -67,7 +67,7 @@ The limits were chosen with the same songs, so another library may do a little w
 |---|---|
 | **An ESP32-S31 with a microphone and an SD card**, with nothing else to help: no phone, no computer, no internet | Plain C, single precision, no tables in the flash. The S31's SIMD does the comparing |
 | **A library of 50,000 songs** | No print is ever held in memory. The prints are about 570 MB on the card; a search reads small "thin" prints of all songs (14 MB for 50,000), then rough prints of the best 200, then whole prints of the best 30 |
-| **Little memory**, so the rest stays free for the device | About 85 KB while listening. The way Tape Deck keeps the prints adds 2 bytes a song and two buffers of 64 KB |
+| **Little memory**, so the rest stays free for the device | About 160 KB while listening, 90 of it in slower memory. The way Tape Deck keeps the prints adds 2 bytes a song and two buffers of 64 KB |
 | **A slow card** | Nothing has a deadline: a slower card means a later answer, never a wrong one. With 1,085 songs a search read 32 to 35 KB a second |
 | **Never a wrong name** | An answer only when one song is clearly ahead of all unrelated ones |
 | **Listening all the time** | While there is only hiss, hum or a quiet room, neither the card nor the prints are touched |
@@ -77,7 +77,7 @@ The limits were chosen with the same songs, so another library may do a little w
 - **On a real ESP32-S31: not at all.** No board has run it yet. What follows is from an S31 emulator and from Macs and iPhones.
 - **50,000 songs: with made-up libraries, on a Mac.** Nobody had 50,000 songs to try, so the 1,085 real ones were also used in other keys and backwards: with 49,910 prints the right song was among the 200 picked in 97 of 100 clear clips after 17 s, and in 77 of 100 noisy ones. With 57,505 it was among the best 30 in 57 of 58 clips after 20 s.
 - **Speed on the S31: from the emulator.** One song of 4.5 minutes takes 0.15 ms with its thin print, 0.3 ms with its rough one and 1.6 ms whole. By that, going through 50,000 thin prints would take about 8 seconds of computing; how long a real card takes to deliver them is not known.
-- **Rooms: simulated.** Echo, noise and small speakers were computed, not recorded.
+- **Rooms: nearly all simulated.** Echo, noise and small speakers were computed, not recorded. One real song was measured at a real iPhone: loud, with drums and bass all the way through. It showed that only what changes in a song may count, so that is what is compared since.
 
 **Limits that are part of the design:**
 

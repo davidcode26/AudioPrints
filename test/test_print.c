@@ -149,8 +149,9 @@ int main(void)
             print_go_t g, w;
             print_find_start(f);
             for (int i = 0; i < 80; i++) print_find_heard(f, s_v[i]);
-            print_go_start(&g, f); w = g;
             const int o = (s + 1) % SONGS;
+            print_go_start(&g, f, s_print[s], (int)s_n[s], a.hit.at);
+            print_go_start(&w, f, s_print[o], (int)s_n[o], a.hit.at);
             for (int i = 80; i < s_vs; i++) {
                 const int at_ = i + 4 * a.hit.at;
                 if (at_ < 0 || at_ / 4 >= (int)s_n[s] || at_ / 4 >= (int)s_n[o]) continue;
@@ -199,6 +200,38 @@ int main(void)
         assert(print_find_answer(f, one + 1, NULL, NULL, NULL) && one[1].song == 104);
     }
     assert(one[0].at == two[0].at && one[0].like == two[0].like);
+
+    /* a drone and a beat, the same in twelve songs that differ in little else, and a room that has its own idea of them: only what changes
+     * tells which one it is, and that it goes on, also after the drone has changed */
+    {
+        enum { LONG = 240 };
+        static uint8_t p[12][LONG * PRINT_STEP];
+        static float x[12][LONG][TONES];
+        uint32_t r = 11;
+        #define RND() (r = r * 1664525u + 1013904223u, (float)(r >> 8) / 16777216.f - 0.5f)
+        for (int s = 0; s < 12; s++) for (int t = 0; t < LONG; t++) {
+            for (int i = 0; i < TONES; i++) x[s][t][i] = (0.12f + 0.02f * (float)s) * sinf((float)(i + t / 120 * 9) * 0.35f) + 0.12f * RND();
+            print_pack(x[s][t], p[s] + t * PRINT_STEP);
+        }
+        print_find_start(f);
+        float v[TONES];
+        #define ROOM(t) for (int i = 0; i < TONES; i++) v[i] = x[0][(t) / 4][i] + 0.2f * sinf((float)(i + (t) / 4 / 120 * 9) * 0.35f + 0.4f) + 0.2f * RND()
+        for (int t = 80; t < 80 + 240; t++) { ROOM(t); print_find_heard(f, v); }
+        assert(print_find_part(f, NULL, NULL));
+        for (int s = 0; s < 12; s++) { print_find_song(f, (uint32_t)s); print_find_look(f, p[s], LONG); }
+        print_find_all(f);
+        const int k = print_find_best(f, one, &sure, NULL, NULL);
+        printf("a drone in all songs: song %u at %d, like %.2f, the next %.2f\n", (unsigned)one[0].song, one[0].at, one[0].like, k > 1 ? one[1].like : 0);
+        assert(k && one[0].song == 0 && one[0].at == 20 && sure > PRINT_SURE);
+        print_go_t g, w;
+        print_go_start(&g, f, p[0], LONG, 20);
+        print_go_start(&w, f, p[1], LONG, 20);
+        for (int t = 320; t < LONG * 4; t++) {
+            ROOM(t);
+            const float yes = print_go(&g, v, p[0] + t / 4 * PRINT_STEP, (uint32_t)t), no = print_go(&w, v, p[1] + t / 4 * PRINT_STEP, (uint32_t)t);
+            if (t > 360 && (t < 480 || t > 640)) assert(yes >= PRINT_GOES_ON && no < yes);
+        }
+    }
 
     /* a copy in the library: undecided, until it is known to be one */
     print_find_start(f);
