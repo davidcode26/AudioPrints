@@ -11,5 +11,5 @@
   "platforms": ["espressif32", "native"],
   "headers": ["audioprints/print.h", "audioprints/tones.h", "audioprints/rough.h"],
   "examples": [{ "name": "which_song", "base": "examples", "files": ["which_song.c"] }],
-  "export": { "exclude": [".git", "docs/*.png", "test", "idf_component.yml"] }
+  "export": { "exclude": [".git", ".github", ".gitignore", "dist", "docs/*.png", "test", "idf_component.yml"] }
 }

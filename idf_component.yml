@@ -18,3 +18,5 @@ files:
     - "docs/*.png"
     - "test/**/*"
     - "library.json"
+    - "dist/**/*"
+    - ".github/**/*"
