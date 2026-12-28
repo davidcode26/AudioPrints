@@ -171,6 +171,8 @@ The tests make up songs of their own, find them again in noise, and run the exam
 sh test/run.sh
 ```
 
+GitHub runs them on Linux for every push, with gcc and with clang.
+
 ## Where it lives
 
 AudioPrints was made for [Tape Deck](https://github.com/davidcode26/TapeDeck), which includes this repository as a git submodule in `components/audioprints`. Tape Deck's own tests use it far more than the tests here do.

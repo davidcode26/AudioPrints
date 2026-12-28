@@ -1,0 +1,32 @@
+# Runs AudioPrints' own tests on Linux, on GitHub's machines, with two compilers.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:                      # a newer push replaces a run that is still going
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.cc }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false            # one compiler can fail alone
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test
+        env:
+          CC: ${{ matrix.cc }}
+        run: sh test/run.sh "$RUNNER_TEMP/audioprints-test"
