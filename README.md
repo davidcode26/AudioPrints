@@ -92,6 +92,8 @@ The limits were chosen with the same songs, so another library may do a little w
 
 **ESP-IDF or PlatformIO:** copy this folder into your project's `components/` and include `audioprints/print.h`. **Anything else:** compile the three files in `src/` with `-Iinclude`.
 
+The folder also has the files the two registries ask for, `idf_component.yml` for Espressif's and `library.json` for PlatformIO's. **It isn't published in either yet.** Until then PlatformIO can take it straight from here: `lib_deps = https://github.com/davidcode26/AudioPrints.git`. It has been built with ESP-IDF 6.1 only.
+
 A print of each song, made once and kept wherever you like:
 
 ```c

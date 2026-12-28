@@ -1,0 +1,20 @@
+# For Espressif's component registry (components.espressif.com). Built with ESP-IDF 6.1 so far; older versions haven't been tried.
+version: "0.1.0"
+description: Recognize which song of your own library is playing in the room, offline. Plain C, no dependencies.
+url: https://github.com/davidcode26/AudioPrints
+repository: https://github.com/davidcode26/AudioPrints.git
+documentation: https://github.com/davidcode26/AudioPrints#readme
+issues: https://github.com/davidcode26/AudioPrints/issues
+license: Apache-2.0
+tags:
+  - audio
+  - music
+  - fingerprint
+  - recognition
+  - dsp
+  - microphone
+files:
+  exclude:
+    - "docs/*.png"
+    - "test/**/*"
+    - "library.json"

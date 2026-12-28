@@ -1,0 +1,15 @@
+{
+  "$schema": "https://raw.githubusercontent.com/platformio/platformio-core/develop/platformio/assets/schema/library.json",
+  "name": "AudioPrints",
+  "version": "0.1.0",
+  "description": "Recognize which song of your own library is playing in the room, offline. Plain C, no dependencies.",
+  "keywords": ["audio", "music", "fingerprint", "song recognition", "dsp", "microphone", "offline"],
+  "homepage": "https://github.com/davidcode26/AudioPrints",
+  "repository": { "type": "git", "url": "https://github.com/davidcode26/AudioPrints.git" },
+  "license": "Apache-2.0",
+  "frameworks": "*",
+  "platforms": ["espressif32", "native"],
+  "headers": ["audioprints/print.h", "audioprints/tones.h", "audioprints/rough.h"],
+  "examples": [{ "name": "which_song", "base": "examples", "files": ["which_song.c"] }],
+  "export": { "exclude": [".git", "docs/*.png", "test", "idf_component.yml"] }
+}
