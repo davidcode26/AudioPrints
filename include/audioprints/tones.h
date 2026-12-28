@@ -13,6 +13,9 @@
 #define TONES_HOP   960                     /* 120 ms at 8 kHz */
 #define TONES_STEP  4                       /* a value stands for this many hops, 0.48 s; every 4th one says it all */
 
+#define TONES_LOOK  2048                    /* 256 ms: a value is made of 4 looks of that length, a hop apart */
+#define TONES_SPAN  ((TONES_STEP - 1) * TONES_HOP + TONES_LOOK)        /* so much sound, 616 ms, is in a value, and it comes when that is over */
+
 typedef struct tones tones_t;
 /* v: how much of each tone there is, against the others; the squares add up to 1 at most. n counts from 0 */
 typedef void (*tones_cb_t)(void *arg, uint32_t n, const float v[TONES]);

@@ -11,7 +11,7 @@
 #define ALLOC(n) calloc(1, n)
 #endif
 
-#define N     2048                          /* 256 ms */
+#define N     TONES_LOOK
 #define H     (N / 2)                       /* a real transform of N is a complex one of half of it */
 #define BANDS 108                           /* three octaves, from 440 Hz to 3520 Hz */
 #define PI_F  3.14159265f
