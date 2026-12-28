@@ -385,11 +385,16 @@ int print_find_best(print_find_t *f, print_hit_t out[PRINT_BEST], float *sure, p
     return n;
 }
 
+float print_find_worth(const print_find_t *f, const print_hit_t *h) { const int n = f->len - f->old; return n > 0 ? (h->like - nobody(n)) * weight(n) : 0; }
+
+/* What so many steps count for, up to PRINT_FULL: more of them must not make a match worth less */
+static float root(int len) { return sqrtf((float)(len < PRINT_FULL ? len : PRINT_FULL)); }
+
 /* The other end: goes back into the older sound as far as that helps this song. What it is worth then: like, by how long that is */
 /* trim: only where it began, which may also be later than what was new when the search began, down to PRINT_FIRST steps ago */
 static float back(const print_find_t *f, print_hit_t *h, print_read_t read, void *arg, bool trim)
 {
-    float best = trim ? 0 : h->like * sqrtf((float)(f->len - f->old));
+    float best = trim ? 0 : h->like * root(f->len - f->old);
     if ((f->old || trim) && read) {
         uint8_t raw[PRINT_LONG * PRINT_STEP];
         const int first = h->at < 0 ? -h->at : 0, n = first < f->len ? read(arg, h->song, h->at + first, f->len - first, raw) : 0;
@@ -407,12 +412,12 @@ static float back(const print_find_t *f, print_hit_t *h, print_read_t read, void
             if (trim ? len < PRINT_FIRST : t >= f->old) continue;
             float mean[TONES], change = (float)square;
             for (int i = 0; i < TONES; i++) { mean[i] = (float)sum[i] / (float)len; change -= mean[i] * (float)sum[i]; }
-            const float now = fits(score, mean, change > 1 ? change : 1, &y, len) * sqrtf((float)len);
+            const float now = fits(score, mean, change > 1 ? change : 1, &y, len) * (trim ? sqrtf((float)len) : root(len));
             if (now > best) { best = now; h->from = t; }
         }
     }
     if (trim) return 0;
-    h->like = best / sqrtf((float)(f->len - h->from));
+    h->like = best / root(f->len - h->from);
     return h->like * weight(f->len - h->from);
 }
 

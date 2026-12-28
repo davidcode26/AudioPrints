@@ -67,6 +67,9 @@ void print_find_look(print_find_t *f, const uint8_t *steps, size_t n);
 void print_find_all(print_find_t *f);                        /* every song was compared */
 /* The best songs so far, most like it first; returns how many. sure: how far the first is ahead */
 int  print_find_best(print_find_t *f, print_hit_t out[PRINT_BEST], float *sure, print_kin_t kin, void *arg);
+/* What a hit of print_find_best says by itself: above 0, it fits better than the best of many unrelated songs usually does. That of the same song at the
+ * same place in searches one after the other may be added up: unrelated ones hardly ever come back there */
+float print_find_worth(const print_find_t *f, const print_hit_t *h);
 /* read: also tells apart songs that are nearly the same recording; NULL: then there is no answer */
 bool print_find_answer(print_find_t *f, print_hit_t *out, print_read_t read, print_kin_t kin, void *arg);
 
