@@ -1,0 +1,752 @@
+/* The third kind of print: narrow ranges of the sound, moved to 0 Hz and kept as signs. See slices.h. */
+#include "audioprints/slices.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "soc/soc_caps.h"
+#endif
+#ifdef AUDIOPRINTS_ACCELERATE                /* Apple's sums and spectra: define it and link the Accelerate framework */
+#include <Accelerate/Accelerate.h>
+#endif
+
+#define RATE    SLICES_RATE
+#define HEAD    16                           /* bits before a record's samples: the kind, the width, the middle */
+#define MOVES   5                            /* places half a level sample apart that what was heard is tried at */
+#define BASS    120                          /* a slice with its middle below this is in the bass */
+#define KEPT    48                           /* slices of what is heard that are kept ready */
+
+static const uint16_t every_of[] = { 1600, 1000, 800, 500, 400, 320, 250, 200, 160, 125, 100, 80, 64, 50 };
+#define EVERYS (int)(sizeof every_of / sizeof every_of[0])
+
+/* ---- plans ---- */
+
+/* Level slices: how wide, by the number in the record. Each is cut with one sample of sound in so many */
+static const uint16_t level_every[SLICES_WIDTHS] = { 0, 80, 40, 20, 10, 5 };
+int slices_width(int w) { return w > 0 && w < SLICES_WIDTHS ? RATE / level_every[w] : 0; }
+/* A level sample is half a wave sample long. A width can be used if at least 5 of its own samples fit into that, and a whole number */
+static bool width_fits(int every, int w) { return (every / 2) % level_every[w] == 0 && every / 2 / level_every[w] >= 5; }
+
+bool slices_plan_make(slices_plan_t *plan, int every, int slices, int levels)
+{
+    if (slices < 1 || slices > SLICES_MOST || levels < 0 || levels > slices) return false;
+    if (levels && (every % 2 || !width_fits(every, SLICES_WIDTHS - 1))) return false;
+    for (int i = 0; i < EVERYS; i++) if (every_of[i] == every) {
+        *plan = (slices_plan_t){ .every = (uint16_t)every, .slices = (uint8_t)slices, .levels = (uint8_t)levels };
+        return true;
+    }
+    return false;
+}
+static int samples(slices_plan_t p) { return SLICES_BLOCK * RATE / p.every; }          /* of one slice in a block */
+size_t slices_record(slices_plan_t p) { return (size_t)(HEAD + 2 * samples(p) + 7) / 8; }
+size_t slices_block(slices_plan_t p) { return slices_record(p) * p.slices; }
+int slices_bits(slices_plan_t p) { return (int)((slices_block(p) * 8 + SLICES_BLOCK - 1) / SLICES_BLOCK); }
+int slices_hz(const uint8_t *r) { return (r[0] & 15) << 8 | r[1]; }
+int slices_level(const uint8_t *r) { return r[0] & 0x80 ? r[0] >> 4 & 7 : 0; }
+
+/* Which plan for how many bits, the smallest first; between them, the biggest that fits. Measured with 100 songs, 10 s heard, a
+ * search of every place in every song, under noise as loud as the music (right song first: 69, 85, 97, 100, 100 %):
+ * - a slice under 10 Hz holds too little of a note to be worth its bits, and 20 Hz is much better than 10;
+ * - from 80 bits on two slices do better than one of twice the width;
+ * - a slice wider than 80 Hz is lost as a whole when another sound lies in it, so it is not made wider than that;
+ * - of two slices the second is a level slice: at the right place of 100 clips, a wave and a level slice together stood further
+ *   above other songs than two wave slices, with noise from 6 dB below the music to 6 dB above. A FIRST VERSION: that was one
+ *   kind of noise and no whole search. */
+static const struct { uint16_t every; uint8_t slices, levels; } ladder[] = { { 800, 1, 0 }, { 400, 1, 0 }, { 400, 2, 1 }, { 200, 2, 1 }, { 100, 2, 1 } };
+#define LADDER (int)(sizeof ladder / sizeof ladder[0])
+
+slices_plan_t slices_plan(int bits)
+{
+    slices_plan_t best = { .every = ladder[0].every, .slices = ladder[0].slices, .levels = ladder[0].levels };
+    for (int i = 1; i < LADDER; i++) {
+        const slices_plan_t p = { .every = ladder[i].every, .slices = ladder[i].slices, .levels = ladder[i].levels };
+        if (slices_bits(p) <= bits) best = p;
+    }
+    return best;
+}
+
+/* ---- sums of products of whole numbers: most of the work, here and where a print is compared ---- */
+
+/* Memory at an address that 16 divides, with 32 bytes behind it that may be read: the S31's SIMD loads 16 bytes at a time, from
+ * such addresses only, so the last load of a row of numbers that lies anywhere reaches past its end. */
+static void *room(size_t bytes)
+{
+    bytes = (bytes + 32 + 15) & ~(size_t)15;
+#ifdef ESP_PLATFORM
+    /* little pieces in the chip, where memory is faster; big ones outside it */
+    void *p = heap_caps_aligned_alloc(16, bytes, (bytes > 32768 ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL) | MALLOC_CAP_8BIT);
+    return p ? p : heap_caps_aligned_alloc(16, bytes, MALLOC_CAP_8BIT);
+#else
+    return aligned_alloc(16, bytes);
+#endif
+}
+
+static int64_t sum16_plain(const int16_t *a, const int16_t *b, int n)
+{
+    int64_t s = 0;
+    for (int i = 0; i < n; i++) s += (int32_t)a[i] * b[i];
+    return s;
+}
+
+#if defined(ESP_PLATFORM) && SOC_CPU_HAS_PIE
+/* The S31's SIMD multiplies and adds 8 of them at a time, into a sum of 40 bits, on core 1 only. a lies at an address that 16
+ * divides. b lies anywhere: it is loaded in whole 16 bytes from below it and put together from two loads (usar, src.q).
+ * n32: how many times 16 numbers */
+static int64_t sum16_simd(const int16_t *a, const int16_t *b, int n32)
+{
+    register const int16_t *pa __asm__("a0") = a;
+    register const int16_t *pb __asm__("a1") = b;
+    register int left __asm__("a2") = n32;
+    register uint32_t lo __asm__("a3");
+    register int32_t hi __asm__("a4");
+    __asm__ volatile(
+        "esp.zero.xacc\n"
+        "esp.ld.128.usar.ip q0, a1, 16\n"
+        "1:\n"
+        "esp.ld.128.usar.ip q1, a1, 16\n"
+        "esp.src.q q2, q0, q1\n"
+        "esp.vld.128.ip q3, a0, 16\n"
+        "esp.vmulas.s16.xacc q2, q3\n"
+        "esp.ld.128.usar.ip q0, a1, 16\n"
+        "esp.src.q q2, q1, q0\n"
+        "esp.vld.128.ip q3, a0, 16\n"
+        "esp.vmulas.s16.xacc q2, q3\n"
+        "addi a2, a2, -1\n"
+        "bnez a2, 1b\n"
+        "esp.movx.r.xacc.l a3\n"
+        "esp.movx.r.xacc.h a4\n"
+        : "+r"(pa), "+r"(pb), "+r"(left), "=r"(lo), "=r"(hi) : : "memory");
+    return (int64_t)((uint64_t)(int64_t)(int8_t)hi << 32 | lo);
+}
+
+/* -1: not known yet. Used only if it gives what plain C gives: wherever the second row lies, and for sums past 32 bits of
+ * either sign */
+static int s_simd = -1;
+static bool simd(void)
+{
+    if (xPortGetCoreID() != 1) return false;
+    if (s_simd < 0) {
+        static _Alignas(16) int16_t a[64], b[64 + 24];
+        unsigned x = 7;
+        bool same = true;
+        for (int i = 0; i < 64; i++) { x = x * 1103515245u + 12345u; a[i] = (int16_t)(x >> 16); }
+        for (int i = 0; i < 88; i++) { x = x * 1103515245u + 12345u; b[i] = (int16_t)(x >> 16); }
+        for (int o = 0; o < 8; o++) same = same && sum16_simd(a, b + o, 4) == sum16_plain(a, b + o, 64) && sum16_simd(a, b + o, 1) == sum16_plain(a, b + o, 16);
+        for (int i = 0; i < 64; i++) a[i] = b[i] = 32767;
+        same = same && sum16_simd(a, b, 4) == sum16_plain(a, b, 64);
+        for (int i = 0; i < 64; i++) b[i] = -32768;
+        same = same && sum16_simd(a, b, 4) == sum16_plain(a, b, 64);
+        s_simd = same;
+        ESP_LOGI("slices", "adding up with %s", same ? "SIMD" : "plain C: SIMD gives something else");
+    }
+    return s_simd;
+}
+#endif
+
+/* The sum of the n products of a and b; a at an address that 16 divides */
+static int64_t sum16(const int16_t *a, const int16_t *b, int n)
+{
+#if defined(ESP_PLATFORM) && SOC_CPU_HAS_PIE
+    if (n >= 32 && simd()) { const int most = n / 16; return sum16_simd(a, b, most) + sum16_plain(a + 16 * most, b + 16 * most, n - 16 * most); }
+#endif
+    return sum16_plain(a, b, n);
+}
+/* The same where either of the two may be the one at such an address */
+static int64_t sums(const int16_t *a, const int16_t *b, int n)
+{
+    if (!((uintptr_t)a & 15)) return sum16(a, b, n);
+    if (!((uintptr_t)b & 15)) return sum16(b, a, n);
+    return sum16_plain(a, b, n);
+}
+int slices_sums(void)
+{
+#if defined(ESP_PLATFORM) && SOC_CPU_HAS_PIE
+    if (simd()) return 2;
+#endif
+#ifdef AUDIOPRINTS_ACCELERATE
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+/* ---- a slice of sound ---- */
+
+/* The low-pass that leaves a slice: 8 * every + 1 taps, and a turn in 8000 steps.
+ * The low-pass turned to the place of the slice that was cut last, around tuned Hz: with Apple's sums as it is (hc, hs; f: the
+ * sound as such numbers); everywhere else as whole numbers, gain times as large (tc, ts), which the S31's SIMD adds up and
+ * plain C adds up to the same. */
+typedef struct {
+    int every, taps, tuned; float *h, *turn;
+#ifdef AUDIOPRINTS_ACCELERATE
+    float *hc, *hs, *f;
+#else
+    int16_t *tc, *ts; float gain;
+#endif
+} cut_t;
+
+static bool cut_make(cut_t *c, int every)
+{
+    const int taps = 8 * every + 1;
+    double sum = 0;
+    c->every = every; c->taps = taps;
+    c->tuned = -1;
+    c->h = malloc(sizeof(float) * (size_t)taps); c->turn = malloc(sizeof(float) * RATE);
+#ifdef AUDIOPRINTS_ACCELERATE
+    c->hc = malloc(sizeof(float) * (size_t)taps); c->hs = malloc(sizeof(float) * (size_t)taps); c->f = malloc(sizeof(float) * (size_t)taps);
+    if (!c->h || !c->turn || !c->hc || !c->hs || !c->f) { free(c->h); free(c->turn); free(c->hc); free(c->hs); free(c->f); c->h = c->turn = c->hc = c->hs = c->f = NULL; return false; }
+#else
+    c->tc = room(sizeof(int16_t) * (size_t)taps); c->ts = room(sizeof(int16_t) * (size_t)taps);
+    if (!c->h || !c->turn || !c->tc || !c->ts) { free(c->h); free(c->turn); free(c->tc); free(c->ts); c->h = c->turn = NULL; c->tc = c->ts = NULL; return false; }
+#endif
+    for (int k = 0; k < taps; k++) {
+        const double u = k - (taps - 1) / 2.0, x = M_PI * u * 0.9 / every;
+        const double w = 0.42 - 0.5 * cos(2 * M_PI * k / (taps - 1)) + 0.08 * cos(4 * M_PI * k / (taps - 1));
+        c->h[k] = (float)(w * (u == 0 ? 1 : sin(x) / x));
+        sum += c->h[k];
+    }
+    for (int k = 0; k < taps; k++) c->h[k] = (float)(c->h[k] / sum);
+#ifndef AUDIOPRINTS_ACCELERATE
+    /* as large as 16 bits hold, and no larger than leaves the sum of all taps times the loudest sound within 40 bits */
+    double most = 0, all = 0;
+    for (int k = 0; k < taps; k++) { all += fabs(c->h[k]); if (fabs(c->h[k]) > most) most = fabs(c->h[k]); }
+    c->gain = (float)fmin(32767 / most, 8388608 / all);
+#endif
+    for (int i = 0; i < RATE; i++) c->turn[i] = (float)cos(2 * M_PI * i / RATE);
+    return true;
+}
+static void cut_free(cut_t *c)
+{
+    free(c->h); free(c->turn);
+#ifdef AUDIOPRINTS_ACCELERATE
+    free(c->hc); free(c->hs); free(c->f);
+#else
+    free(c->tc); free(c->ts);
+#endif
+}
+
+/* n samples of the slice around hz. x[0] is sample `first` of the sound; sample m of the slice is made of x[m * every] and the
+ * taps - 1 after it. Up to 16 bytes behind those may be read, too: x is from room(). */
+static void cut(cut_t *c, const int16_t *x, uint64_t first, int n, int hz, float *re, float *im)
+{
+    if (c->tuned != hz) {
+        unsigned ph = 0;
+        for (int k = 0; k < c->taps; k++) {
+            const float hc = c->h[k] * c->turn[ph], hs = c->h[k] * c->turn[(ph + 3 * RATE / 4) % RATE];      /* the sine: a quarter turn behind */
+#ifdef AUDIOPRINTS_ACCELERATE
+            c->hc[k] = hc; c->hs[k] = hs;
+#else
+            c->tc[k] = (int16_t)lrintf(hc * c->gain); c->ts[k] = (int16_t)lrintf(hs * c->gain);
+#endif
+            ph += (unsigned)hz; if (ph >= RATE) ph -= RATE;
+        }
+        c->tuned = hz;
+    }
+    for (int m = 0; m < n; m++) {
+        const int16_t *q = x + (size_t)m * (size_t)c->every;
+        const unsigned ph = (unsigned)((first + (uint64_t)m * (uint64_t)c->every) * (uint64_t)hz % RATE);
+        const float c0 = c->turn[ph], s0 = c->turn[(ph + 3 * RATE / 4) % RATE];
+        float a = 0, b = 0;
+#ifdef AUDIOPRINTS_ACCELERATE
+        vDSP_vflt16(q, 1, c->f, 1, (vDSP_Length)c->taps);
+        vDSP_dotpr(c->hc, 1, c->f, 1, &a, (vDSP_Length)c->taps); vDSP_dotpr(c->hs, 1, c->f, 1, &b, (vDSP_Length)c->taps);
+#else
+        a = (float)sum16(c->tc, q, c->taps) / c->gain; b = (float)sum16(c->ts, q, c->taps) / c->gain;
+#endif
+        re[m] = c0 * a - s0 * b; im[m] = -(s0 * a + c0 * b);                 /* turned on to where this sample is in the song */
+    }
+}
+
+/* How loud the slice around hz is in `count` stretches of `len` samples of sound, each `hop` after the one before */
+static void levels_of(cut_t *c, const int16_t *x, uint64_t first, int hz, int len, int hop, int count, float *out)
+{
+    float re[80], im[80];
+    const int n = len / c->every;
+    for (int i = 0; i < count; i++) {
+        float e = 0;
+        cut(c, x + (size_t)i * (size_t)hop, first + (uint64_t)i * (uint64_t)hop, n, hz, re, im);
+        for (int m = 0; m < n; m++) e += re[m] * re[m] + im[m] * im[m];
+        out[i] = e;
+    }
+}
+
+/* ---- how much sound is where: for choosing only; what is written down is cut with the filters above ---- */
+
+typedef struct {
+    int lg, n;
+    float *c, *s; uint16_t *rev;             /* a turn in n steps, and each place with its bits the other way round */
+#ifdef AUDIOPRINTS_ACCELERATE
+    FFTSetup setup;
+#endif
+} fft_t;
+static bool fft_make(fft_t *f, int lg)
+{
+    f->lg = lg; f->n = 1 << lg;
+#ifdef AUDIOPRINTS_ACCELERATE
+    f->setup = vDSP_create_fftsetup((vDSP_Length)lg, kFFTRadix2);
+    return f->setup != NULL;
+#else
+    f->c = malloc(sizeof(float) * (size_t)f->n / 2 + 4); f->s = malloc(sizeof(float) * (size_t)f->n / 2 + 4); f->rev = malloc(sizeof(uint16_t) * (size_t)f->n);
+    if (!f->c || !f->s || !f->rev) return false;
+    for (int i = 0; i < f->n / 2; i++) { f->c[i] = (float)cos(2 * M_PI * i / f->n); f->s[i] = (float)-sin(2 * M_PI * i / f->n); }
+    for (int i = 0; i < f->n; i++) { int v = 0; for (int b = 0; b < lg; b++) if (i >> b & 1) v |= 1 << (lg - 1 - b); f->rev[i] = (uint16_t)v; }
+    return true;
+#endif
+}
+static void fft_free(fft_t *f)
+{
+#ifdef AUDIOPRINTS_ACCELERATE
+    if (f->setup) vDSP_destroy_fftsetup(f->setup);
+#else
+    free(f->c); free(f->s); free(f->rev);
+#endif
+}
+/* re, im: n numbers, changed into their spectrum */
+static void fft_run(const fft_t *f, float *re, float *im)
+{
+#ifdef AUDIOPRINTS_ACCELERATE
+    DSPSplitComplex z = { re, im };
+    vDSP_fft_zip(f->setup, &z, 1, (vDSP_Length)f->lg, kFFTDirection_Forward);
+#else
+    const int n = f->n;
+    for (int i = 0; i < n; i++) { const int j = f->rev[i]; if (j > i) { float t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+    for (int half = 1, step = n / 2; half < n; half *= 2, step /= 2)
+        for (int a = 0; a < n; a += 2 * half)
+            for (int k = 0; k < half; k++) {
+                const float c = f->c[k * step], sn = f->s[k * step];
+                const float xr = re[a + k + half] * c - im[a + k + half] * sn, xi = re[a + k + half] * sn + im[a + k + half] * c;
+                re[a + k + half] = re[a + k] - xr; im[a + k + half] = im[a + k] - xi;
+                re[a + k] += xr; im[a + k] += xi;
+            }
+#endif
+}
+/* The sound between two frequencies, of a spectrum of n places of power */
+static float between(const float *pw, int n, float from, float to)
+{
+    int a = (int)ceilf(from * (float)n / RATE), b = (int)ceilf(to * (float)n / RATE);
+    float e = 0;
+    if (a < 1) a = 1;
+    if (b > n / 2) b = n / 2;
+    for (int i = a; i < b; i++) e += pw[i];
+    return e;
+}
+
+/* ---- a song ---- */
+
+#define LONG_LG 12
+#define LONG (1 << LONG_LG)
+struct slices {
+    slices_plan_t plan;
+    cut_t cut, wide[SLICES_WIDTHS];          /* for wave slices, and for level slices of each width that can be used */
+    int low, high;
+    float *lv[2];                            /* a level slice's loudness: the best so far, and the one tried */
+    int n;                                   /* samples of a slice in a block */
+    int need;                                /* sound a block is made of: 5 s and what the filter reaches beyond */
+    int have;
+    uint64_t at;                             /* the sample of the song that pcm[0] is */
+    int16_t *pcm;
+    int ranges, bass;                        /* where slices may lie, the lowest first; how many of them are in the bass */
+    uint16_t *hz;                            /* side by side, so that no sound falls between two */
+    float *loud, *good;                      /* how much sound each place has, and how good it is for a wave slice */
+    fft_t long_, short_;                     /* for the block's spectrum, and for that of each stretch of a level slice */
+    float *win, *swin, *fr, *fi, *pw;        /* what the sound is weighed with before each, the numbers, and the power */
+    struct band { uint8_t w, table; uint16_t hz; float was, move; } *band;        /* where a level slice may lie */
+    int bands;
+    float *re[2], *im[2];                    /* the best slice so far, and the one being tried */
+};
+
+slices_t *slices_create(slices_plan_t plan, int low, int high)
+{
+    slices_plan_t ok;
+    if (!slices_plan_make(&ok, plan.every, plan.slices, plan.levels)) return NULL;
+    if (!low && !high) { low = SLICES_LOW; high = SLICES_HIGH; }
+    if (low < SLICES_LOW) low = SLICES_LOW;
+    if (high > SLICES_HIGH) high = SLICES_HIGH;
+    slices_t *s = calloc(1, sizeof *s);
+    if (!s) return NULL;
+    s->plan = ok; s->n = samples(ok); s->low = low; s->high = high;
+    s->need = SLICES_BLOCK * RATE + 8 * ok.every;
+    s->pcm = room(sizeof(int16_t) * (size_t)s->need);
+    bool good = s->pcm && cut_make(&s->cut, ok.every);
+    for (int w = 1; w < SLICES_WIDTHS && ok.levels; w++) if (width_fits(ok.every, w) && !cut_make(&s->wide[w], level_every[w])) good = false;
+    for (int k = 0; k < 2; k++) if (!(s->lv[k] = malloc(sizeof(float) * (size_t)(2 * s->n + 1)))) good = false;
+    for (int k = 0; k < 2; k++) {
+        s->re[k] = malloc(sizeof(float) * (size_t)s->n); s->im[k] = malloc(sizeof(float) * (size_t)s->n);
+        if (!s->re[k] || !s->im[k]) good = false;
+    }
+    if (!good) { slices_destroy(s); return NULL; }
+    /* the places: side by side where slices are wide, a quarter of their height apart where they are narrow */
+    const double wide = (double)RATE / ok.every;
+    const int most = (int)((high - low) / wide);
+    s->hz = malloc(sizeof(uint16_t) * (size_t)(most + 1)); s->loud = malloc(sizeof(float) * (size_t)(most + 1)); s->good = malloc(sizeof(float) * (size_t)(most + 1));
+    if ((most < 1 && ok.levels < ok.slices) || !s->hz || !s->loud || !s->good) { slices_destroy(s); return NULL; }
+    /* for choosing: one spectrum of the block in steps of 2 Hz, and one of each stretch of a level slice and the next */
+    int lg = 2;
+    while (1 << lg < ok.every) lg++;         /* two stretches */
+    s->fr = malloc(sizeof(float) * LONG); s->fi = malloc(sizeof(float) * LONG); s->pw = malloc(sizeof(float) * (LONG / 2 + 1));
+    s->win = malloc(sizeof(float) * LONG); s->swin = malloc(sizeof(float) * (size_t)ok.every);
+    if (!s->fr || !s->fi || !s->pw || !s->win || !s->swin || !fft_make(&s->long_, LONG_LG) || (ok.levels && !fft_make(&s->short_, lg))) { slices_destroy(s); return NULL; }
+    for (int i = 0; i < LONG; i++) s->win[i] = (float)(0.5 - 0.5 * cos(2 * M_PI * (i + 0.5) / LONG));
+    for (int i = 0; i < ok.every; i++) s->swin[i] = (float)(0.5 - 0.5 * cos(2 * M_PI * (i + 0.5) / ok.every));
+    /* level slices: from a table of bands spaced by ratio, as hearing is: each width from the bottom of the range (from 20 Hz:
+     * to 120, 220, 420, 820, 1620) and as the next band above that (120 to 220, 220 to 420 ... 1620 to 3220). On 100 songs
+     * the rule chose as well from these ten as from every place half a width apart. Those are kept for a range that holds
+     * none of the ten. */
+    for (int pass = 0; pass < 2 && ok.levels; pass++) {
+        int n = 0;
+        for (int w = 1; w < SLICES_WIDTHS; w++) {
+            const int wd = slices_width(w);
+            if (!s->wide[w].h) continue;
+            for (int c = low + wd / 2; c + wd / 2 <= high; c += wd / 2, n++)
+                if (pass) s->band[n] = (struct band){ .w = (uint8_t)w, .hz = (uint16_t)c, .table = c - wd / 2 == low || c - wd / 2 == low + wd };
+        }
+        if (!pass && !(s->band = malloc(sizeof *s->band * (size_t)(n + 1)))) { slices_destroy(s); return NULL; }
+        s->bands = n;
+    }
+    for (int i = 0; i < most; i++) {
+        const double c = low + wide * (i + 0.5);
+        s->hz[s->ranges] = (uint16_t)(c + 0.5);
+        if (c < BASS) s->bass = s->ranges + 1;
+        s->ranges++;
+    }
+    slices_start(s);
+    return s;
+}
+void slices_destroy(slices_t *s)
+{
+    if (!s) return;
+    for (int k = 0; k < 2; k++) { free(s->re[k]); free(s->im[k]); }
+    for (int w = 0; w < SLICES_WIDTHS; w++) cut_free(&s->wide[w]);
+    free(s->lv[0]); free(s->lv[1]);
+    fft_free(&s->long_); fft_free(&s->short_); free(s->win); free(s->swin); free(s->fr); free(s->fi); free(s->pw); free(s->band);
+    cut_free(&s->cut); free(s->pcm); free(s->hz); free(s->loud); free(s->good); free(s);
+}
+void slices_start(slices_t *s) { s->have = 0; s->at = 0; }
+
+static void head(const slices_t *s, int level, int hz, uint8_t *out)
+{
+    memset(out, 0, slices_record(s->plan));
+    out[0] = (uint8_t)((level ? 0x80 | level << 4 : 0) | hz >> 8); out[1] = (uint8_t)hz;
+}
+static void bit(uint8_t *out, int i) { out[(HEAD + i) >> 3] |= (uint8_t)(0x80 >> ((HEAD + i) & 7)); }
+/* A wave slice: the signs of its two parts */
+static void record(const slices_t *s, int hz, const float *re, const float *im, uint8_t *out)
+{
+    head(s, 0, hz, out);
+    if (!hz) return;
+    for (int m = 0; m < s->n; m++) { if (re[m] > 0) bit(out, 2 * m); if (im[m] > 0) bit(out, 2 * m + 1); }
+}
+/* A level slice: whether it gets louder from each stretch to the next */
+static void record_level(const slices_t *s, int width, int hz, const float *lv, uint8_t *out)
+{
+    head(s, width, hz, out);
+    for (int j = 0; j < 2 * s->n; j++) if (lv[j + 1] > lv[j]) bit(out, j);
+}
+
+
+/* WHERE THE SLICES GO IS A FIRST VERSION, from 100 songs and one kind of noise; a run over a chosen cross-section of real music
+ * is still to come. For a level slice eight rules were tried on what the song alone tells: the one here, how much its loudness
+ * moves over the root of its width, chose places nearly as good as the best there were, and better than any one fixed place.
+ * Rules that go by how much the loudness moves for how loud it is chose badly: quiet ranges move most. A wide slice low down,
+ * bass and middle together, is chosen most often. Whoever reads a print follows what
+ * each record says, so better rules need no change there, and prints made by these stay readable.
+ *
+ * The block that pcm holds. Two slices: where the bass is loudest, and where the rest is. One: where the block is loudest.
+ * No slice is spent on a place with nothing in it: if the bass has under a hundredth of what the loudest place has, the first
+ * slice goes there too. Only a block that is silent everywhere has none. */
+static void block(slices_t *s, uint8_t *out)
+{
+    const int K = s->plan.slices - s->plan.levels, all = s->plan.slices;
+    const size_t R = slices_record(s->plan);
+    float *loud = s->loud;
+    int most = 0, taken = -1;
+    float lo[SLICES_MOST], hi[SLICES_MOST];  /* what the slices of this block cover */
+    int used = 0;
+    /* How much sound each place has is read from the block's spectrum: every place at once, where cutting each out with its
+     * filter took fifty times the work. The spectrum is the mean of those of pieces half a second long, each begun a quarter
+     * of a second after the one before. */
+    if (K) {
+        const float wide = (float)RATE / s->plan.every;
+        memset(s->pw, 0, sizeof(float) * (LONG / 2 + 1));
+        for (int at = 0; at + LONG <= s->need; at += LONG / 2) {
+            for (int i = 0; i < LONG; i++) { s->fr[i] = s->pcm[at + i] * s->win[i]; s->fi[i] = 0; }
+            fft_run(&s->long_, s->fr, s->fi);
+            for (int i = 1; i < LONG / 2; i++) s->pw[i] += s->fr[i] * s->fr[i] + s->fi[i] * s->fi[i];
+        }
+        for (int c = 0; c < s->ranges; c++) {
+            loud[c] = between(s->pw, LONG, s->hz[c] - wide / 2, s->hz[c] + wide / 2);
+            if (loud[c] > loud[most]) most = c;
+        }
+    }
+    /* A wave slice goes where there is much sound that stands out from the places around it: a tone, held or cut up, does;
+     * hiss, which has as many crossings but none that come again, does not. Its sound times the root of how many times the
+     * 4 places on each side it has. On 100 songs in 9 ranges that chose a little better than the sound alone, and standing
+     * out alone chose worse: it finds quiet places. */
+    const float *good = s->good;
+    for (int c = 0; c < s->ranges && K; c++) {
+        float around = 0; int n = 0;
+        for (int d = -4; d <= 4; d++) if (d && c + d >= 0 && c + d < s->ranges) { around += loud[c + d]; n++; }
+        s->good[c] = n && around > 0 ? loud[c] * sqrtf(loud[c] * (float)n / around) : loud[c];
+    }
+    for (int k = 0; k < K; k++) {
+        int best = -1;
+        if (k == 0 && all > 1) {
+            for (int c = 0; c < s->bass; c++) if (best < 0 || good[c] > good[best]) best = c;
+            if (best >= 0 && loud[best] < 0.01f * loud[most]) best = -1;
+        }
+        if (best < 0) for (int c = 0; c < s->ranges; c++) if (c != taken && (best < 0 || good[c] > good[best])) best = c;
+        if (best < 0 || loud[best] <= 0) { record(s, 0, NULL, NULL, out + R * (size_t)k); continue; }
+        cut(&s->cut, s->pcm, s->at, s->n, s->hz[best], s->re[0], s->im[0]);
+        record(s, s->hz[best], s->re[0], s->im[0], out + R * (size_t)k);
+        taken = best;
+        lo[used] = s->hz[best] - 0.5f * RATE / s->plan.every; hi[used++] = s->hz[best] + 0.5f * RATE / s->plan.every;
+    }
+    /* A level slice goes to the band whose loudness moves most for its width: of the table, or where the range holds none
+     * of it, of every place half a width apart. How loud every band is in each stretch is read from one spectrum of that
+     * stretch and the next. It may lie on a wave slice, which says something else about the same sound, but not on another
+     * level slice. */
+    used = 0;
+    const int len = s->plan.every / 2, count = 2 * s->n + 1;
+    if (all > K) {
+        const int N = s->short_.n;
+        for (int b = 0; b < s->bands; b++) s->band[b].move = 0;
+        for (int j = 0; j < count; j++) {
+            const int16_t *x = s->pcm + (size_t)j * (size_t)len;
+            for (int i = 0; i < N; i++) { s->fr[i] = i < 2 * len ? x[i] * s->swin[i] : 0; s->fi[i] = 0; }
+            fft_run(&s->short_, s->fr, s->fi);
+            /* the power up to each place, so that a band is one taken from another */
+            s->pw[0] = s->pw[1] = 0;
+            for (int i = 1; i < N / 2; i++) s->pw[i + 1] = s->pw[i] + s->fr[i] * s->fr[i] + s->fi[i] * s->fi[i];
+            for (int b = 0; b < s->bands; b++) {
+                struct band *d = &s->band[b];
+                const int wd = slices_width(d->w);
+                int from = (int)ceilf((d->hz - wd / 2) * (float)N / RATE), to = (int)ceilf((d->hz + wd / 2) * (float)N / RATE);
+                if (from < 1) from = 1;
+                if (to > N / 2) to = N / 2;
+                const float e = to > from ? s->pw[to] - s->pw[from] : 0;
+                if (j) d->move += fabsf(e - d->was);
+                d->was = e;
+            }
+        }
+        for (int b = 0; b < s->bands; b++) s->band[b].move /= sqrtf((float)slices_width(s->band[b].w));
+    }
+    for (int k = K; k < all; k++) {
+        const struct band *best = NULL;
+        for (int table = 1; table >= 0 && !best; table--)
+            for (int b = 0; b < s->bands; b++) {
+                const struct band *d = &s->band[b];
+                const float wd = (float)slices_width(d->w);
+                bool free_ = d->table >= table && d->move > 0;
+                for (int u = 0; u < used; u++) if (d->hz - wd / 2 < hi[u] && d->hz + wd / 2 > lo[u]) free_ = false;
+                if (free_ && (!best || d->move > best->move)) best = d;
+            }
+        if (!best) { head(s, 0, 0, out + R * (size_t)k); continue; }
+        levels_of(&s->wide[best->w], s->pcm, s->at, best->hz, len, len, count, s->lv[0]);
+        record_level(s, best->w, best->hz, s->lv[0], out + R * (size_t)k);
+        lo[used] = best->hz - 0.5f * slices_width(best->w); hi[used++] = best->hz + 0.5f * slices_width(best->w);
+    }
+    const int step = SLICES_BLOCK * RATE;
+    memmove(s->pcm, s->pcm + step, sizeof(int16_t) * (size_t)(s->need - step));
+    s->have -= step; s->at += (uint64_t)step;
+}
+
+bool slices_put(slices_t *s, const int16_t **pcm, size_t *n, uint8_t *out)
+{
+    size_t take = (size_t)(s->need - s->have);
+    if (take > *n) take = *n;
+    memcpy(s->pcm + s->have, *pcm, sizeof(int16_t) * take);
+    s->have += (int)take; *pcm += take; *n -= take;
+    if (s->have < s->need) return false;
+    block(s, out);
+    return true;
+}
+bool slices_end(slices_t *s, uint8_t *out)
+{
+    if (s->have <= 0) return false;         /* what is left after a block is sound that no block holds yet */
+    memset(s->pcm + s->have, 0, sizeof(int16_t) * (size_t)(s->need - s->have));
+    s->have = s->need;
+    block(s, out);
+    slices_start(s);
+    return true;
+}
+
+/* ---- what is heard ---- */
+
+/* A slice of what was heard, as whole numbers as large as 16 bits hold: how large does not matter, a fit is a share.
+ * A wave slice: its two parts (qr, qi), n samples; sum[m] is how loud it was up to sample m.
+ * A level slice (level: its width): how much louder the stretch that begins a whole level sample after half-sample i is than
+ * the one that begins at it, n of them: those of even i in qr and those of odd i in qi, each a row of its own for the sums;
+ * sum and sum2: their squares up to each. */
+typedef struct { int hz, level, n; int16_t *qr, *qi; double *sum, *sum2; } kept_t;
+/* v as whole numbers into out, every `step`-th from `from` on; and their squares added up, if wanted */
+static void whole(const float *v, int from, int step, int n, float most, int16_t *out, double *sum)
+{
+    const float g = most > 0 ? 32767 / most : 0;
+    if (sum) sum[0] = 0;
+    for (int i = 0; i < n; i++) {
+        out[i] = (int16_t)lrintf(v[from + i * step] * g);
+        if (sum) sum[i + 1] = sum[i] + (double)out[i] * out[i];
+    }
+}
+struct slices_heard {
+    slices_plan_t plan;
+    cut_t cut, wide[SLICES_WIDTHS];
+    int most, have;                          /* sound */
+    int16_t *pcm;
+    int n;                                   /* samples of a slice that the sound gives; 0: not worked out */
+    kept_t kept[KEPT];
+    int nkept;
+};
+
+slices_heard_t *slices_heard_create(slices_plan_t plan)
+{
+    slices_plan_t ok;
+    if (!slices_plan_make(&ok, plan.every, plan.slices, plan.levels)) return NULL;
+    slices_heard_t *h = calloc(1, sizeof *h);
+    if (!h) return NULL;
+    h->plan = ok; h->most = SLICES_LONG * RATE + 8 * ok.every;
+    h->pcm = room(sizeof(int16_t) * (size_t)h->most);
+    if (!h->pcm || !cut_make(&h->cut, ok.every)) { free(h->pcm); free(h); return NULL; }
+    return h;
+}
+static void forget(slices_heard_t *h)
+{
+    for (int i = 0; i < h->nkept; i++) { free(h->kept[i].qr); free(h->kept[i].qi); free(h->kept[i].sum); free(h->kept[i].sum2); }
+    h->nkept = 0; h->n = 0;
+}
+void slices_heard_destroy(slices_heard_t *h)
+{
+    if (!h) return;
+    forget(h);
+    for (int w = 0; w < SLICES_WIDTHS; w++) cut_free(&h->wide[w]);
+    cut_free(&h->cut); free(h->pcm); free(h);
+}
+void slices_heard_start(slices_heard_t *h) { forget(h); h->have = 0; }
+void slices_heard_put(slices_heard_t *h, const int16_t *pcm, size_t n)
+{
+    forget(h);
+    if (n >= (size_t)h->most) { pcm += n - (size_t)h->most; n = (size_t)h->most; h->have = 0; }
+    else if ((size_t)h->have + n > (size_t)h->most) {
+        const int drop = h->have + (int)n - h->most;
+        memmove(h->pcm, h->pcm + drop, sizeof(int16_t) * (size_t)(h->have - drop));
+        h->have -= drop;
+    }
+    memcpy(h->pcm + h->have, pcm, sizeof(int16_t) * n);
+    h->have += (int)n;
+}
+
+/* The slice of what was heard around hz; NULL: no memory, or more places than are kept */
+static const kept_t *heard(slices_heard_t *h, int hz, int level)
+{
+    for (int i = 0; i < h->nkept; i++) if (h->kept[i].hz == hz && h->kept[i].level == level) return &h->kept[i];
+    if (h->nkept == KEPT) return NULL;
+    kept_t *k = &h->kept[h->nkept];
+    const int len = h->plan.every / 2, count = level ? (h->have - len - 8 * level_every[level]) / (len / 2) : 0;
+    if (level && (level >= SLICES_WIDTHS || !width_fits(h->plan.every, level) || count < 3)) return NULL;
+    if (level && !h->wide[level].h && !cut_make(&h->wide[level], level_every[level])) return NULL;
+    k->hz = hz; k->level = level; k->n = level ? count - 2 : h->n;
+    const int even = level ? (k->n + 1) / 2 : k->n, odd = level ? k->n / 2 : k->n;
+    float *re = malloc(sizeof(float) * (size_t)(level ? count : k->n)), *im = level ? NULL : malloc(sizeof(float) * (size_t)k->n);
+    k->qr = room(sizeof(int16_t) * (size_t)even); k->qi = room(sizeof(int16_t) * (size_t)odd);
+    k->sum = malloc(sizeof(double) * (size_t)(even + 1)); k->sum2 = level ? malloc(sizeof(double) * (size_t)(odd + 1)) : NULL;
+    if (!re || (!level && !im) || !k->qr || !k->qi || !k->sum || (level && !k->sum2)) { free(re); free(im); free(k->qr); free(k->qi); free(k->sum); free(k->sum2); return NULL; }
+    float most = 0;
+    if (level) {
+        levels_of(&h->wide[level], h->pcm, 0, hz, len, len / 2, count, re);
+        for (int i = 0; i < k->n; i++) { re[i] = re[i + 2] - re[i]; if (fabsf(re[i]) > most) most = fabsf(re[i]); }
+        whole(re, 0, 2, even, most, k->qr, k->sum); whole(re, 1, 2, odd, most, k->qi, k->sum2);
+    } else {
+        cut(&h->cut, h->pcm, 0, k->n, hz, re, im);
+        for (int m = 0; m < k->n; m++) { if (fabsf(re[m]) > most) most = fabsf(re[m]); if (fabsf(im[m]) > most) most = fabsf(im[m]); }
+        whole(re, 0, 1, k->n, most, k->qr, NULL); whole(im, 0, 1, k->n, most, k->qi, NULL);
+        k->sum[0] = 0;
+        for (int m = 0; m < k->n; m++) k->sum[m + 1] = k->sum[m] + (double)k->qr[m] * k->qr[m] + (double)k->qi[m] * k->qi[m];
+    }
+    free(re); free(im);
+    h->nkept++;
+    return k;
+}
+
+float slices_fit(slices_heard_t *h, const uint8_t *first, const uint8_t *rest, int blocks, long *at)
+{
+    const slices_plan_t p = h->plan;
+    const int K = rest ? p.slices : 1, per = samples(p), sec = RATE / p.every, total = blocks * per;
+    const size_t R = slices_record(p);
+    if (!h->n) h->n = (h->have - 8 * p.every) / p.every / sec * sec;        /* whole seconds */
+    const int n = h->n;
+    if (n < SLICES_LEAST * sec || total < n) return 0;
+
+    /* the song's bits as 1 and -1, and for each of its blocks the slices of what was heard that go with it. Every second of
+     * the song has a row of its own that begins at an address 16 divides, so that the sums below always have one such: a
+     * wave slice's two signs a sample in two rows, a level slice's bits, two in the same time, in the first. */
+    const int secs = blocks * SLICES_BLOCK, row = (2 * sec + 7) & ~7;
+    const size_t rows = (size_t)secs * (size_t)row;
+    int16_t *bits = room(sizeof(int16_t) * (size_t)K * 2 * rows);
+    const kept_t **with = malloc(sizeof *with * (size_t)K * (size_t)blocks);
+    float best = 0;
+    if (!bits || !with) goto out;
+    memset(bits, 0, sizeof(int16_t) * (size_t)K * 2 * rows);
+    for (int b = 0; b < blocks; b++) for (int k = 0; k < K; k++) {
+        const uint8_t *r = k == 0 ? first + R * (size_t)b : rest + R * ((size_t)b * (size_t)(p.slices - 1) + (size_t)(k - 1));
+        const int hz = slices_hz(r), level = slices_level(r);
+        int16_t *a = bits + (size_t)k * 2 * rows + (size_t)b * SLICES_BLOCK * (size_t)row;
+        with[k * blocks + b] = hz ? heard(h, hz, level) : NULL;
+        for (int m = 0; m < 2 * per; m++) {
+            const int16_t v = r[(HEAD + m) >> 3] & (0x80 >> ((HEAD + m) & 7)) ? 1 : -1;
+            if (level) a[m / (2 * sec) * row + m % (2 * sec)] = v;
+            else a[(m & 1 ? rows : 0) + (size_t)(m / 2 / sec * row + m / 2 % sec)] = v;
+        }
+    }
+    for (int l = 0; l + n <= total; l++) {
+        double score = 0; int pieces = 0;
+        for (int k = 0; k < K; k++) {
+            const int16_t *a = bits + (size_t)k * 2 * rows;
+            double moved[MOVES] = { 0 }; int seconds = 0;
+            for (int m = 0; m < n; ) {                                        /* second by second of the song */
+                const int q = (l + m) / sec, end = (q + 1) * sec - l < n ? (q + 1) * sec - l : n;
+                const kept_t *w = with[k * blocks + q / SLICES_BLOCK];
+                if (!w) { m = end; continue; }
+                if (!w->level) {
+                    const int16_t *ar = a + (size_t)q * (size_t)row + (size_t)(l + m - q * sec), *ai = ar + rows;
+                    const double e = w->sum[end] - w->sum[m];
+                    const double xr = (double)(sums(w->qr + m, ar, end - m) + sums(w->qi + m, ai, end - m));
+                    const double xi = (double)(sums(w->qi + m, ar, end - m) - sums(w->qr + m, ai, end - m));
+                    m = end;
+                    if (e > 0) { score += (xr * xr + xi * xi) / e / 2; pieces++; }
+                    continue;
+                }
+                /* a level slice: its bit j of what was heard against how the loudness moved there, at the same place and up
+                 * to a whole level sample before and after, since what was heard began anywhere between two samples */
+                for (int v = 0; v < MOVES; v++) {
+                    /* bit j goes with move 2 * j + v - MOVES / 2 of what was heard, where there is one */
+                    int from = 2 * m, to = 2 * end;
+                    if (from < (MOVES / 2 - v + 1) / 2) from = (MOVES / 2 - v + 1) / 2;
+                    if (to > (w->n - v + MOVES / 2 + 1) / 2) to = (w->n - v + MOVES / 2 + 1) / 2;
+                    if (to <= from) continue;
+                    /* those moves are every second one from there on: a row of their own, the even ones or the odd ones */
+                    const int odd = v & 1, o = (v - MOVES / 2 - odd) / 2;
+                    const double x = (double)sums((odd ? w->qi : w->qr) + from + o, a + (size_t)q * (size_t)row + (size_t)(2 * l + from - 2 * q * sec), to - from);
+                    const double e = (odd ? w->sum2 : w->sum)[to + o] - (odd ? w->sum2 : w->sum)[from + o];
+                    if (e > 0) moved[v] += x / sqrt(e);
+                }
+                seconds++;
+                m = end;
+            }
+            if (!seconds) continue;
+            /* all its seconds together count as one piece: they agree or they don't, whichever way, and added up before the
+             * square, a little agreement in each of many seconds shows */
+            double most = moved[0];
+            for (int v = 1; v < MOVES; v++) if (moved[v] > most) most = moved[v];
+            score += most * fabs(most) / seconds + 1; pieces++;
+        }
+        if (pieces && score / pieces > best) { best = (float)(score / pieces); if (at) *at = (long)l * p.every; }
+    }
+out:
+    free(bits); free(with);
+    return best;
+}

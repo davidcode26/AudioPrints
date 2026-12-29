@@ -14,6 +14,15 @@ echo "== the second kind of print: a moment packed and unpacked, and a made-up s
 $CC "$HERE/src/peaks.c" "$HERE/test/test_peaks.c" -o "$OUT/test_peaks" -lm
 "$OUT/test_peaks"
 
+echo "== the third kind of print: a plan for any number of bits, slices where the sound is, and a made-up song found under noise louder than it"
+$CC "$HERE/src/slices.c" "$HERE/test/test_slices.c" -o "$OUT/test_slices" -lm
+"$OUT/test_slices"
+if [ "$(uname)" = Darwin ]; then
+    echo "== the same with Apple's sums and spectra"
+    $CC -DAUDIOPRINTS_ACCELERATE "$HERE/src/slices.c" "$HERE/test/test_slices.c" -o "$OUT/test_slices_apple" -lm -framework Accelerate
+    "$OUT/test_slices_apple"
+fi
+
 echo "== the example: which of three songs a noisy clip is from"
 python3 -I - "$OUT" <<'P'
 import array, math, random, sys, wave
