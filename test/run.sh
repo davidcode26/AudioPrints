@@ -10,6 +10,10 @@ echo "== prints: made-up songs found again in noise, from the middle, at other r
 $CC "$HERE/src/print.c" "$HERE/src/tones.c" "$HERE/test/test_print.c" -o "$OUT/test_print" -lm
 "$OUT/test_print"
 
+echo "== the second kind of print: a moment packed and unpacked, and a made-up song found under noise louder than it"
+$CC "$HERE/src/peaks.c" "$HERE/test/test_peaks.c" -o "$OUT/test_peaks" -lm
+"$OUT/test_peaks"
+
 echo "== the example: which of three songs a noisy clip is from"
 python3 -I - "$OUT" <<'P'
 import array, math, random, sys, wave
