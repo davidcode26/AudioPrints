@@ -34,7 +34,7 @@
  *
  *     slices_t *s = slices_create(plan, 0, 0);        // any range
  *     while (more sound) while (slices_put(s, &pcm, &n, out)) write out, slices_block(plan) bytes
- *     if (slices_end(s, out)) write out
+ *     while (slices_end(s, out)) write out
  *
  *     slices_heard_t *h = slices_heard_create(plan);
  *     slices_heard_put(h, pcm, n);                    // what the microphone gives, 10 seconds or more
@@ -80,7 +80,8 @@ void      slices_destroy(slices_t *s);
 void      slices_start(slices_t *s);         /* a new song begins */
 /* Takes sound, mono at SLICES_RATE. True: a block is in out, and pcm and n are what is left to give. False: all was taken. */
 bool      slices_put(slices_t *s, const int16_t **pcm, size_t *n, uint8_t *out);
-/* The song is over. True: its last block is in out, the end of it silent. */
+/* The song is over. True: a block more is in out, the end of it silent; call it until it says false: a block is only made once
+ * the 2.5 seconds after it are known, so one or two are still to come. */
 bool      slices_end(slices_t *s, uint8_t *out);
 
 /* ---- what is heard ---- */
