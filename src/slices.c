@@ -19,7 +19,6 @@
 #define HEAD    16                           /* bits before a record's samples: the kind, the width, the middle */
 #define MOVES   5                            /* places half a level sample apart that what was heard is tried at */
 #define BASS    120                          /* a slice with its middle below this is in the bass */
-#define KEPT    48                           /* slices of what is heard that are kept ready */
 
 static const uint16_t every_of[] = { 1600, 1000, 800, 500, 400, 320, 250, 200, 160, 125, 100, 80, 64, 50 };
 #define EVERYS (int)(sizeof every_of / sizeof every_of[0])
@@ -599,7 +598,7 @@ struct slices_heard {
     int most, have;                          /* sound */
     int16_t *pcm;
     int n;                                   /* samples of a slice that the sound gives; 0: not worked out */
-    kept_t kept[KEPT];
+    kept_t **kept; int room;                 /* every place that a song asked for so far: each is cut once */
     int nkept;
 };
 
@@ -616,7 +615,7 @@ slices_heard_t *slices_heard_create(slices_plan_t plan)
 }
 static void forget(slices_heard_t *h)
 {
-    for (int i = 0; i < h->nkept; i++) { free(h->kept[i].qr); free(h->kept[i].qi); free(h->kept[i].sum); free(h->kept[i].sum2); }
+    for (int i = 0; i < h->nkept; i++) { free(h->kept[i]->qr); free(h->kept[i]->qi); free(h->kept[i]->sum); free(h->kept[i]->sum2); free(h->kept[i]); }
     h->nkept = 0; h->n = 0;
 }
 void slices_heard_destroy(slices_heard_t *h)
@@ -624,7 +623,7 @@ void slices_heard_destroy(slices_heard_t *h)
     if (!h) return;
     forget(h);
     for (int w = 0; w < SLICES_WIDTHS; w++) cut_free(&h->wide[w]);
-    cut_free(&h->cut); free(h->pcm); free(h);
+    cut_free(&h->cut); free(h->pcm); free(h->kept); free(h);
 }
 void slices_heard_start(slices_heard_t *h) { forget(h); h->have = 0; }
 void slices_heard_put(slices_heard_t *h, const int16_t *pcm, size_t n)
@@ -643,18 +642,23 @@ void slices_heard_put(slices_heard_t *h, const int16_t *pcm, size_t n)
 /* The slice of what was heard around hz; NULL: no memory, or more places than are kept */
 static const kept_t *heard(slices_heard_t *h, int hz, int level)
 {
-    for (int i = 0; i < h->nkept; i++) if (h->kept[i].hz == hz && h->kept[i].level == level) return &h->kept[i];
-    if (h->nkept == KEPT) return NULL;
-    kept_t *k = &h->kept[h->nkept];
+    for (int i = 0; i < h->nkept; i++) if (h->kept[i]->hz == hz && h->kept[i]->level == level) return h->kept[i];
+    if (h->nkept == h->room) {
+        kept_t **more = realloc(h->kept, sizeof *more * (size_t)(h->room + 64));
+        if (!more) return NULL;
+        h->kept = more; h->room += 64;
+    }
+    kept_t *k = calloc(1, sizeof *k);
+    if (!k) return NULL;
     const int len = h->plan.every / 2, count = level ? (h->have - len - 8 * level_every[level]) / (len / 2) : 0;
-    if (level && (level >= SLICES_WIDTHS || !width_fits(h->plan.every, level) || count < 3)) return NULL;
-    if (level && !h->wide[level].h && !cut_make(&h->wide[level], level_every[level])) return NULL;
+    if (level && (level >= SLICES_WIDTHS || !width_fits(h->plan.every, level) || count < 3)) { free(k); return NULL; }
+    if (level && !h->wide[level].h && !cut_make(&h->wide[level], level_every[level])) { free(k); return NULL; }
     k->hz = hz; k->level = level; k->n = level ? count - 2 : h->n;
     const int even = level ? (k->n + 1) / 2 : k->n, odd = level ? k->n / 2 : k->n;
     float *re = malloc(sizeof(float) * (size_t)(level ? count : k->n)), *im = level ? NULL : malloc(sizeof(float) * (size_t)k->n);
     k->qr = room(sizeof(int16_t) * (size_t)even); k->qi = room(sizeof(int16_t) * (size_t)odd);
     k->sum = malloc(sizeof(double) * (size_t)(even + 1)); k->sum2 = level ? malloc(sizeof(double) * (size_t)(odd + 1)) : NULL;
-    if (!re || (!level && !im) || !k->qr || !k->qi || !k->sum || (level && !k->sum2)) { free(re); free(im); free(k->qr); free(k->qi); free(k->sum); free(k->sum2); return NULL; }
+    if (!re || (!level && !im) || !k->qr || !k->qi || !k->sum || (level && !k->sum2)) { free(re); free(im); free(k->qr); free(k->qi); free(k->sum); free(k->sum2); free(k); return NULL; }
     float most = 0;
     if (level) {
         levels_of(&h->wide[level], h->pcm, 0, hz, len, len / 2, count, re);
@@ -668,12 +672,14 @@ static const kept_t *heard(slices_heard_t *h, int hz, int level)
         for (int m = 0; m < k->n; m++) k->sum[m + 1] = k->sum[m] + (double)k->qr[m] * k->qr[m] + (double)k->qi[m] * k->qi[m];
     }
     free(re); free(im);
-    h->nkept++;
+    h->kept[h->nkept++] = k;
     return k;
 }
 
-float slices_fit(slices_heard_t *h, const uint8_t *first, const uint8_t *rest, int blocks, long *at)
+/* slices_fit, and what the places of the song have between them: how many there were, their mean and how far they spread */
+static float fit(slices_heard_t *h, const uint8_t *first, const uint8_t *rest, int blocks, long *at, int *places, double *mean, double *spread)
 {
+    double all = 0, squares = 0; int counted = 0;
     const slices_plan_t p = h->plan;
     const int K = rest ? p.slices : 1, per = samples(p), sec = RATE / p.every, total = blocks * per;
     const size_t R = slices_record(p);
@@ -744,9 +750,337 @@ float slices_fit(slices_heard_t *h, const uint8_t *first, const uint8_t *rest, i
             for (int v = 1; v < MOVES; v++) if (moved[v] > most) most = moved[v];
             score += most * fabs(most) / seconds + 1; pieces++;
         }
-        if (pieces && score / pieces > best) { best = (float)(score / pieces); if (at) *at = (long)l * p.every; }
+        if (!pieces) continue;
+        score /= pieces;
+        all += score; squares += score * score; counted++;
+        if (score > best) { best = (float)score; if (at) *at = (long)l * p.every; }
     }
 out:
     free(bits); free(with);
+    if (places) {
+        *places = counted;
+        *mean = counted ? all / counted : 0;
+        *spread = counted > 1 ? sqrt(fmax(0, squares / counted - *mean * *mean)) : 0;
+    }
     return best;
+}
+float slices_fit(slices_heard_t *h, const uint8_t *first, const uint8_t *rest, int blocks, long *at)
+{
+    return fit(h, first, rest, blocks, at, NULL, NULL, NULL);
+}
+
+/* ---- which song of many ---- */
+
+typedef struct { uint32_t song; float like[2]; long at; bool whole; } spot_t;       /* [0]: with the first slice, [1]: with all */
+struct slices_find {
+    slices_plan_t plan; int low, high;
+    slices_heard_t *h;
+    int16_t *wait; int waiting, most;        /* sound that came since the last part began */
+    long heard;                              /* samples in h */
+    bool part;
+    spot_t few[SLICES_FEW]; int n;           /* the best first, by like[0] */
+    uint32_t songs;
+    double mean[2], var[2]; int pooled[2];   /* what the places of all songs of this part have between them, song by song */
+};
+
+slices_plan_t slices_plan_for(long bytes_an_hour)
+{
+    const long bits = bytes_an_hour * 8 / 3600;
+    return slices_plan(bits > 100000 ? 100000 : bits < 1 ? 1 : (int)bits);
+}
+long slices_bytes_an_hour(slices_plan_t plan, int file)
+{
+    const long blocks = 3600 / SLICES_BLOCK, record = (long)slices_record(plan);
+    return file == 0 ? record * blocks : file == 1 ? record * (plan.slices - 1) * blocks : record * plan.slices * blocks;
+}
+
+slices_find_t *slices_find_create(int low, int high, long bytes_an_hour) { return slices_find_create_with(low, high, slices_plan_for(bytes_an_hour)); }
+slices_find_t *slices_find_create_with(int low, int high, slices_plan_t plan)
+{
+    slices_find_t *f = slices_plan_make(&plan, plan.every, plan.slices, plan.levels) ? calloc(1, sizeof *f) : NULL;
+    if (!f) return NULL;
+    f->plan = plan; f->low = low; f->high = high;
+    f->most = SLICES_LONG * RATE;
+    f->h = slices_heard_create(f->plan); f->wait = malloc(sizeof(int16_t) * (size_t)f->most);
+    slices_t *tried = slices_create(f->plan, low, high);       /* is there room for a slice in that range */
+    if (!f->h || !f->wait || !tried) { slices_destroy(tried); slices_find_destroy(f); return NULL; }
+    slices_destroy(tried);
+    return f;
+}
+void slices_find_destroy(slices_find_t *f)
+{
+    if (!f) return;
+    slices_heard_destroy(f->h); free(f->wait); free(f);
+}
+slices_plan_t slices_find_plan(const slices_find_t *f) { return f->plan; }
+slices_t *slices_find_maker(const slices_find_t *f) { return slices_create(f->plan, f->low, f->high); }
+void slices_find_start(slices_find_t *f)
+{
+    slices_heard_start(f->h);
+    f->waiting = 0; f->heard = 0; f->part = false; f->n = 0; f->songs = 0;
+}
+void slices_find_heard(slices_find_t *f, const int16_t *pcm, size_t n)
+{
+    if (n >= (size_t)f->most) { pcm += n - (size_t)f->most; n = (size_t)f->most; f->waiting = 0; }
+    else if ((size_t)f->waiting + n > (size_t)f->most) {
+        const int drop = f->waiting + (int)n - f->most;
+        memmove(f->wait, f->wait + drop, sizeof(int16_t) * (size_t)(f->waiting - drop));
+        f->waiting -= drop;
+    }
+    memcpy(f->wait + f->waiting, pcm, sizeof(int16_t) * n);
+    f->waiting += (int)n;
+}
+float slices_find_seconds(const slices_find_t *f)
+{
+    const long all = f->heard + f->waiting;
+    return (float)(all > f->most ? f->most : all) / RATE;
+}
+bool slices_find_part(slices_find_t *f)
+{
+    if (f->heard + f->waiting < (long)SLICES_LEAST * RATE + 8 * f->plan.every) return false;
+    if (f->waiting) slices_heard_put(f->h, f->wait, (size_t)f->waiting);
+    f->heard = f->heard + f->waiting > f->most ? f->most : f->heard + f->waiting;
+    f->waiting = 0;
+    f->part = true; f->n = 0; f->songs = 0;
+    for (int k = 0; k < 2; k++) { f->mean[k] = f->var[k] = 0; f->pooled[k] = 0; }
+    return true;
+}
+/* All songs are measured by the same: what any place of any song of this part has. Tried by each song's own places instead,
+ * with 80 songs: a song whose places are all much alike then stands out by nothing, and the right song was first in 23 of 100
+ * instead of 56. */
+static void pool(slices_find_t *f, int k, int places, double mean, double spread)
+{
+    if (places > 1) { f->mean[k] += mean; f->var[k] += spread * spread; f->pooled[k]++; }
+}
+static float worth_of(const slices_find_t *f, int k, float like)
+{
+    if (!f->pooled[k] || f->var[k] <= 0) return 0;
+    return (float)((like - f->mean[k] / f->pooled[k]) / sqrt(f->var[k] / f->pooled[k]));
+}
+void slices_find_song(slices_find_t *f, uint32_t song, const uint8_t *first, int blocks)
+{
+    if (!f->part) return;
+    int places; double mean, spread; long at = 0;
+    const float like = fit(f->h, first, NULL, blocks, &at, &places, &mean, &spread);
+    f->songs++;
+    if (like <= 0) return;
+    pool(f, 0, places, mean, spread);
+    int i = f->n;
+    if (i == SLICES_FEW) { if (like <= f->few[i - 1].like[0]) return; i--; } else f->n++;
+    for (; i > 0 && f->few[i - 1].like[0] < like; i--) f->few[i] = f->few[i - 1];
+    f->few[i] = (spot_t){ .song = song, .like = { like, 0 }, .at = at };
+}
+int slices_find_few(const slices_find_t *f, uint32_t songs[SLICES_FEW])
+{
+    if (!f->part || f->plan.slices < 2) return 0;
+    for (int i = 0; i < f->n; i++) songs[i] = f->few[i].song;
+    return f->n;
+}
+void slices_find_whole(slices_find_t *f, uint32_t song, const uint8_t *first, const uint8_t *rest, int blocks)
+{
+    if (!f->part || f->plan.slices < 2) return;
+    for (int i = 0; i < f->n; i++) if (f->few[i].song == song) {
+        int places; double mean, spread; long at = 0;
+        const float like = fit(f->h, first, rest, blocks, &at, &places, &mean, &spread);
+        if (like <= 0) return;
+        pool(f, 1, places, mean, spread);
+        f->few[i].like[1] = like; f->few[i].at = at; f->few[i].whole = true;
+        return;
+    }
+}
+int slices_find_best(const slices_find_t *f, slices_hit_t out[SLICES_BEST], float *sure, slices_kin_t kin, void *arg)
+{
+    /* those compared with all their slices come first, if there are any: the first slice alone says less */
+    bool whole = false, taken[SLICES_FEW] = { false };
+    int n = 0;
+    for (int i = 0; i < f->n; i++) whole = whole || f->few[i].whole;
+    const int k = whole ? 1 : 0;
+    while (n < SLICES_BEST) {
+        int best = -1;
+        for (int i = 0; i < f->n; i++) if (!taken[i] && f->few[i].whole == whole && (best < 0 || f->few[i].like[k] > f->few[best].like[k])) best = i;
+        if (best < 0) break;
+        taken[best] = true;
+        out[n++] = (slices_hit_t){ .song = f->few[best].song, .like = f->few[best].like[k], .worth = worth_of(f, k, f->few[best].like[k]), .at = f->few[best].at };
+    }
+    if (sure) {
+        /* ahead of the best song that is another recording, or of what the best of very many unrelated places has */
+        float other = SLICES_CHANCE;
+        for (int i = 1; i < n; i++) if (!kin || !kin(arg, out[0].song, out[i].song)) { if (out[i].worth > other) other = out[i].worth; break; }
+        *sure = n ? out[0].worth - other : 0;
+    }
+    return n;
+}
+bool slices_find_answer(const slices_find_t *f, slices_hit_t *out, slices_kin_t kin, void *arg)
+{
+    slices_hit_t best[SLICES_BEST]; float sure;
+    if (!slices_find_best(f, best, &sure, kin, arg) || sure < SLICES_SURE) return false;
+    *out = best[0];
+    return true;
+}
+
+/* ---- a scan: every block of a library by itself, in the order of the places of their slices ---- */
+
+#define SPOTS 4096                           /* places of songs that are kept: a power of 2 */
+typedef struct { uint32_t song; int32_t at; float sum; uint16_t blocks; bool used; } scan_spot_t;
+struct slices_scan {
+    slices_plan_t plan; bool bits;
+    cut_t cut;
+    int16_t *pcm; int have, need;            /* the last SLICES_SCAN seconds, and what the low-pass needs behind them */
+    bool part;
+    int hz, n;                               /* the place what was heard is cut at just now; samples of it */
+    float *re, *im;
+    uint64_t *hr, *hi;                       /* their signs, a bit each, the earliest lowest */
+    scan_spot_t spot[SPOTS], old[SPOTS]; int spots; float floor;
+    double all, squares; long counted;       /* what a block has at a place where it lies wholly within what was heard */
+};
+
+slices_scan_t *slices_scan_create(slices_plan_t plan, bool bits)
+{
+    if (plan.slices != 1 || plan.levels || !slices_plan_make(&plan, plan.every, 1, 0) || (bits && RATE / plan.every > 64)) return NULL;
+    slices_scan_t *sc = calloc(1, sizeof *sc);
+    if (!sc) return NULL;
+    sc->plan = plan; sc->bits = bits;
+    sc->n = SLICES_SCAN * RATE / plan.every; sc->need = SLICES_SCAN * RATE + 8 * plan.every;
+    sc->pcm = room(sizeof(int16_t) * (size_t)sc->need);
+    sc->re = malloc(sizeof(float) * (size_t)sc->n); sc->im = malloc(sizeof(float) * (size_t)sc->n);
+    sc->hr = calloc((size_t)sc->n / 64 + 2, sizeof(uint64_t)); sc->hi = calloc((size_t)sc->n / 64 + 2, sizeof(uint64_t));
+    if (!sc->pcm || !sc->re || !sc->im || !sc->hr || !sc->hi || !cut_make(&sc->cut, plan.every)) { slices_scan_destroy(sc); return NULL; }
+    return sc;
+}
+void slices_scan_destroy(slices_scan_t *sc)
+{
+    if (!sc) return;
+    cut_free(&sc->cut); free(sc->pcm); free(sc->re); free(sc->im); free(sc->hr); free(sc->hi); free(sc);
+}
+void slices_scan_start(slices_scan_t *sc) { sc->have = 0; sc->part = false; sc->spots = 0; }
+void slices_scan_heard(slices_scan_t *sc, const int16_t *pcm, size_t n)
+{
+    if (n >= (size_t)sc->need) { pcm += n - (size_t)sc->need; n = (size_t)sc->need; sc->have = 0; }
+    else if ((size_t)sc->have + n > (size_t)sc->need) {
+        const int drop = sc->have + (int)n - sc->need;
+        memmove(sc->pcm, sc->pcm + drop, sizeof(int16_t) * (size_t)(sc->have - drop));
+        sc->have -= drop;
+    }
+    memcpy(sc->pcm + sc->have, pcm, sizeof(int16_t) * n);
+    sc->have += (int)n;
+    sc->part = false;                        /* what was cut is of other sound now */
+}
+bool slices_scan_part(slices_scan_t *sc)
+{
+    if (sc->have < sc->need) return false;
+    sc->part = true; sc->hz = 0; sc->spots = 0; sc->floor = 0;
+    sc->all = sc->squares = 0; sc->counted = 0;
+    memset(sc->spot, 0, sizeof sc->spot);
+    return true;
+}
+/* len bits from bit `at` on, len <= 64 */
+static uint64_t bits_at(const uint64_t *w, int at, int len)
+{
+    uint64_t v = w[at >> 6] >> (at & 63);
+    if ((at & 63) + len > 64) v |= w[(at >> 6) + 1] << (64 - (at & 63));
+    return len == 64 ? v : v & (((uint64_t)1 << len) - 1);
+}
+static int ones(uint64_t v) { return __builtin_popcountll(v); }
+/* A place of a song goes into the table; the same place from another block of the song adds up */
+static void scan_keep(slices_scan_t *sc, uint32_t song, int32_t at, float sum)
+{
+    if (sum <= sc->floor) return;
+    for (int round = 0; round < 2; round++) {
+        uint32_t i = (song * 2654435761u ^ (uint32_t)at * 40503u) & (SPOTS - 1);
+        for (int tried = 0; tried < SPOTS; tried++, i = (i + 1) & (SPOTS - 1)) {
+            scan_spot_t *t = &sc->spot[i];
+            if (t->used && t->song == song && t->at == at) { t->sum += sum; t->blocks++; return; }
+            if (!t->used) {
+                if (sc->spots >= SPOTS * 3 / 4) break;
+                *t = (scan_spot_t){ .song = song, .at = at, .sum = sum, .blocks = 1, .used = true }; sc->spots++;
+                return;
+            }
+        }
+        /* too many: those below the middle go, and nothing as low comes in again */
+        double mean = 0;
+        for (int k = 0; k < SPOTS; k++) if (sc->spot[k].used) mean += sc->spot[k].sum;
+        sc->floor = (float)(mean / sc->spots);
+        scan_spot_t *old = sc->old;
+        memcpy(old, sc->spot, sizeof sc->old); memset(sc->spot, 0, sizeof sc->spot); sc->spots = 0;
+        for (int k = 0; k < SPOTS; k++) if (old[k].used && old[k].sum > sc->floor) {
+            uint32_t j = (old[k].song * 2654435761u ^ (uint32_t)old[k].at * 40503u) & (SPOTS - 1);
+            while (sc->spot[j].used) j = (j + 1) & (SPOTS - 1);
+            sc->spot[j] = old[k]; sc->spots++;
+        }
+        if (sum <= sc->floor) return;
+    }
+}
+void slices_scan_block(slices_scan_t *sc, uint32_t song, int block, const uint8_t *record)
+{
+    const int hz = slices_hz(record), sec = RATE / sc->plan.every, per = SLICES_BLOCK * sec, n = sc->n;
+    if (!sc->part || !hz || slices_level(record)) return;
+    if (hz != sc->hz) {                      /* a new place: what was heard is cut there, once for all blocks that follow */
+        cut(&sc->cut, sc->pcm, 0, n, hz, sc->re, sc->im);
+        sc->hz = hz;
+        if (sc->bits) {
+            memset(sc->hr, 0, sizeof(uint64_t) * ((size_t)n / 64 + 2)); memset(sc->hi, 0, sizeof(uint64_t) * ((size_t)n / 64 + 2));
+            for (int j = 0; j < n; j++) {
+                if (sc->re[j] > 0) sc->hr[j >> 6] |= (uint64_t)1 << (j & 63);
+                if (sc->im[j] > 0) sc->hi[j >> 6] |= (uint64_t)1 << (j & 63);
+            }
+        }
+    }
+    uint64_t ar[SLICES_BLOCK * 64 / 64 + 2] = { 0 }, ai[SLICES_BLOCK * 64 / 64 + 2] = { 0 };       /* the block's signs, a second of them in a word at most */
+    int8_t sr[SLICES_BLOCK * RATE / 50], si[SLICES_BLOCK * RATE / 50];
+    for (int m = 0; m < per; m++) {
+        const bool r = record[(HEAD + 2 * m) >> 3] & (0x80 >> ((HEAD + 2 * m) & 7)), i = record[(HEAD + 2 * m + 1) >> 3] & (0x80 >> ((HEAD + 2 * m + 1) & 7));
+        sr[m] = r ? 1 : -1; si[m] = i ? 1 : -1;
+        if (sc->bits) { if (r) ar[m >> 6] |= (uint64_t)1 << (m & 63); if (i) ai[m >> 6] |= (uint64_t)1 << (m & 63); }
+    }
+    /* the block begins at sample o of what was heard, before it or within it; second by second of the block, as far as it
+     * was heard. Its best places are kept. */
+    int top[SLICES_SCAN_TOPS]; float worth[SLICES_SCAN_TOPS] = { 0 };
+    for (int t = 0; t < SLICES_SCAN_TOPS; t++) top[t] = n;
+    for (int o = -per + 1; o < n; o++) {
+        float sum = 0;
+        for (int s0 = 0; s0 < per; s0 += sec) {
+            const int from = s0 > -o ? s0 : -o, to = s0 + sec < n - o ? s0 + sec : n - o, len = to - from;
+            if (len <= 0) continue;
+            if (sc->bits) {
+                const uint64_t wr = bits_at(sc->hr, from + o, len), wi = bits_at(sc->hi, from + o, len), br = bits_at(ar, from, len), bi = bits_at(ai, from, len);
+                const int xr = 2 * len - 2 * ones(wr ^ br) - 2 * ones(wi ^ bi), xi = 2 * ones(wr ^ bi) - 2 * ones(wi ^ br);
+                sum += (float)(xr * xr + xi * xi) / (float)(4 * len);
+            } else {
+                float xr = 0, xi = 0, e = 0;
+                for (int m = from; m < to; m++) {
+                    const float r = sc->re[m + o], g = sc->im[m + o];
+                    xr += r * sr[m] + g * si[m]; xi += g * sr[m] - r * si[m]; e += r * r + g * g;
+                }
+                if (e > 0) sum += (xr * xr + xi * xi) / e / 2;
+            }
+        }
+        if (o >= 0 && o + per <= n) { sc->all += sum; sc->squares += (double)sum * sum; sc->counted++; }
+        for (int t = 0; t < SLICES_SCAN_TOPS; t++) if (sum > worth[t]) {
+            for (int u = SLICES_SCAN_TOPS - 1; u > t; u--) { worth[u] = worth[u - 1]; top[u] = top[u - 1]; }
+            worth[t] = sum; top[t] = o;
+            break;
+        }
+    }
+    for (int t = 0; t < SLICES_SCAN_TOPS; t++) if (top[t] < n) scan_keep(sc, song, block * per - top[t], worth[t]);
+}
+int slices_scan_best(const slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices_kin_t kin, void *arg)
+{
+    /* a block that lies anywhere has `mean`, give or take `spread` */
+    const double mean = sc->counted ? sc->all / sc->counted : 0;
+    const double spread = sc->counted > 1 ? sqrt(fmax(0, sc->squares / sc->counted - mean * mean)) : 0;
+    int n = 0;
+    for (;;) {
+        const scan_spot_t *best = NULL;
+        for (int k = 0; k < SPOTS; k++) {
+            const scan_spot_t *t = &sc->spot[k];
+            if (!t->used || (best && t->sum <= best->sum)) continue;
+            bool taken = false;              /* a song once, and its other lengths and copies not at all */
+            for (int i = 0; i < n && !taken; i++) taken = out[i].song == t->song || (kin && kin(arg, out[i].song, t->song));
+            if (!taken) best = t;
+        }
+        if (!best || n == SLICES_BEST) break;
+        out[n++] = (slices_hit_t){ .song = best->song, .like = best->sum / SLICES_SCAN,
+            .worth = spread > 0 ? (float)((best->sum - best->blocks * mean) / (spread * sqrt(best->blocks))) : 0, .at = (long)best->at * sc->plan.every };
+    }
+    return n;
 }

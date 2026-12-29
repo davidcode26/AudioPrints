@@ -193,6 +193,115 @@ int main(void)
         for (int b = 0; b < nb; b++) for (int k = 0; k < plan.slices; k++) CHECK(slices_hz(print + slices_block(plan) * (size_t)b + slices_record(plan) * (size_t)k) == 0);
         free(quiet); free(print);
     }
+    /* which song of many: a budget gives a plan that keeps within it, and a noisy clip names its song, or none if its song isn't there */
+    {
+        enum { SONGS = 6 };
+        long before = 0;
+        for (long bytes = 1000; bytes <= 400000; bytes += 1000) {
+            const slices_plan_t p = slices_plan_for(bytes);
+            CHECK(slices_bytes_an_hour(p, 2) == slices_bytes_an_hour(p, 0) + slices_bytes_an_hour(p, 1));
+            CHECK(slices_bytes_an_hour(p, 2) >= before && (p.slices > 1) == (slices_bytes_an_hour(p, 1) > 0));
+            before = slices_bytes_an_hour(p, 2);
+        }
+        CHECK(!slices_find_create(3000, 3020, 80000));             /* no room for a slice there */
+        int16_t *all[SONGS + 1];
+        for (int i = 0; i <= SONGS; i++) { all[i] = malloc(sizeof(int16_t) * (size_t)N); CHECK(all[i]); song(300 + (unsigned)i, all[i], N); }
+        static const long BUDGET[] = { 20000, 80000, 150000 };
+        for (int t = 0; t < 3; t++) {
+            slices_find_t *f = slices_find_create(0, 0, BUDGET[t]);
+            CHECK(f);
+            const slices_plan_t plan = slices_find_plan(f);
+            const size_t R = slices_record(plan), B = slices_block(plan);
+            CHECK(slices_bytes_an_hour(plan, 2) <= BUDGET[t]);
+            uint8_t *first[SONGS], *rest[SONGS], *print = malloc(B * (SECS / SLICES_BLOCK + 2));
+            int blocks[SONGS];
+            CHECK(print);
+            for (int i = 0; i < SONGS; i++) {                      /* the last made-up song is in no library */
+                slices_t *m = slices_find_maker(f);
+                const int16_t *q = all[i]; size_t left = (size_t)N;
+                CHECK(m);
+                blocks[i] = 0;
+                while (slices_put(m, &q, &left, print + B * (size_t)blocks[i])) blocks[i]++;
+                if (slices_end(m, print + B * (size_t)blocks[i])) blocks[i]++;
+                slices_destroy(m);
+                first[i] = malloc(R * (size_t)blocks[i]); rest[i] = malloc(B * (size_t)blocks[i]);
+                CHECK(first[i] && rest[i]);
+                split(plan, print, blocks[i], first[i], rest[i]);
+            }
+            printf("%6ld bytes an hour: %ld in the file every search reads, %ld in the other;", BUDGET[t], slices_bytes_an_hour(plan, 0), slices_bytes_an_hour(plan, 1));
+            for (int which = 0; which < 2; which++) {              /* a song of the library, and one that isn't in it */
+                const int from_song = which ? SONGS : 2;
+                const long from = 31 * SLICES_RATE + 777;
+                unsigned seed = 11;
+                slices_find_start(f);
+                CHECK(!slices_find_part(f));                       /* nothing heard yet */
+                for (int i = 0; i < HEARD * SLICES_RATE; i++) room[i] = (int16_t)(all[from_song][from + i] / 2 + (int)(rnd(&seed) % 6001) - 3000);
+                slices_find_heard(f, room, 12345);
+                slices_find_heard(f, room + 12345, HEARD * SLICES_RATE - 12345);
+                CHECK(slices_find_seconds(f) == HEARD && slices_find_part(f));
+                for (int i = 0; i < SONGS; i++) slices_find_song(f, (uint32_t)i + 100, first[i], blocks[i]);
+                uint32_t few[SLICES_FEW];
+                const int n = slices_find_few(f, few);
+                CHECK(n == (plan.slices > 1 ? SONGS : 0));
+                for (int i = 0; i < n; i++) slices_find_whole(f, few[i], first[few[i] - 100], rest[few[i] - 100], blocks[few[i] - 100]);
+                slices_hit_t best[SLICES_BEST], hit; float sure;
+                CHECK(slices_find_best(f, best, &sure, NULL, NULL) == SONGS);
+                printf(" %s: the first is worth %.1f, the next %.1f, sure by %.1f;", which ? "a song that isn't there" : "its song", best[0].worth, best[1].worth, sure);
+                if (which) CHECK(!slices_find_answer(f, &hit, NULL, NULL));
+                else CHECK(slices_find_answer(f, &hit, NULL, NULL) && hit.song == 102 && labs(hit.at - from) <= 2 * plan.every);
+            }
+            printf("\n");
+            for (int i = 0; i < SONGS; i++) { free(first[i]); free(rest[i]); }
+            free(print);
+            slices_find_destroy(f);
+        }
+        for (int i = 0; i <= SONGS; i++) free(all[i]);
+    }
+    /* a scan: the blocks of six songs in the order of their places, and a noisy clip of one of them; with numbers and with signs */
+    {
+        enum { SONGS = 6, MOST = SONGS * (SECS / SLICES_BLOCK + 1) };
+        slices_plan_t plan, two;
+        CHECK(slices_plan_make(&plan, 400, 1, 0) && slices_plan_make(&two, 400, 2, 0));
+        CHECK(!slices_scan_create(two, false) && !slices_scan_create(slices_plan(4000), true));
+        const size_t R = slices_record(plan);
+        struct { int song, block, hz; uint8_t *rec; } row[MOST], swap;
+        int rows = 0;
+        int16_t *all[SONGS];
+        uint8_t *print = malloc(R * (SECS / SLICES_BLOCK + 2));
+        CHECK(print);
+        for (int i = 0; i < SONGS; i++) {
+            all[i] = malloc(sizeof(int16_t) * (size_t)N); CHECK(all[i]); song(500 + (unsigned)i, all[i], N);
+            const int nb = print_of(plan, 0, 0, all[i], (size_t)N, print);
+            for (int b = 0; b < nb; b++) { row[rows].song = i; row[rows].block = b; row[rows].hz = slices_hz(print + R * (size_t)b); row[rows].rec = malloc(R); CHECK(row[rows].rec); memcpy(row[rows].rec, print + R * (size_t)b, R); rows++; }
+        }
+        for (int i = 1; i < rows; i++) for (int j = i; j > 0 && row[j - 1].hz > row[j].hz; j--) { swap = row[j]; row[j] = row[j - 1]; row[j - 1] = swap; }
+        const long from = 22 * SLICES_RATE + 4321;
+        const int heard = SLICES_SCAN * SLICES_RATE + 8 * plan.every;
+        int16_t *clip = malloc(sizeof(int16_t) * (size_t)heard);
+        unsigned seed = 3;
+        CHECK(clip);
+        for (int i = 0; i < heard; i++) clip[i] = (int16_t)(all[4][from + i] / 2 + (int)(rnd(&seed) % 4001) - 2000);
+        for (int bits = 0; bits < 2; bits++) {
+            slices_scan_t *sc = slices_scan_create(plan, bits);
+            slices_hit_t hit[SLICES_BEST];
+            CHECK(sc);
+            slices_scan_start(sc);
+            slices_scan_heard(sc, clip, 5000);
+            CHECK(!slices_scan_part(sc));
+            slices_scan_heard(sc, clip + 5000, (size_t)heard - 5000);
+            CHECK(slices_scan_part(sc));
+            for (int i = 0; i < rows; i++) slices_scan_block(sc, 100 + (uint32_t)row[i].song, row[i].block, row[i].rec);
+            const int n = slices_scan_best(sc, hit, NULL, NULL);
+            CHECK(n == SONGS);
+            printf("a scan with %s: the song is worth %.1f, the next %.1f\n", bits ? "signs" : "numbers", hit[0].worth, hit[1].worth);
+            CHECK(hit[0].song == 104 && labs(hit[0].at - from) <= 2 * plan.every && hit[0].worth > hit[1].worth + 3);
+            for (int i = 1; i < n; i++) CHECK(hit[i].song != hit[0].song && hit[i].like <= hit[i - 1].like);
+            slices_scan_destroy(sc);
+        }
+        for (int i = 0; i < rows; i++) free(row[i].rec);
+        for (int i = 0; i < SONGS; i++) free(all[i]);
+        free(clip); free(print);
+    }
     for (int i = 0; i < 3; i++) free(pcm[i]);
     free(room);
     printf("slices OK\n");

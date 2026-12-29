@@ -96,6 +96,101 @@ void   slices_heard_put(slices_heard_t *h, const int16_t *pcm, size_t n);    /* 
  * lies within the song. Returns 0 if there is none, too little was heard, or no memory. */
 float  slices_fit(slices_heard_t *h, const uint8_t *first, const uint8_t *rest, int blocks, long *at);
 
+/* ---- which song of many ----
+ *
+ * You say two things: the range of sound to go by, which is handed on to whatever makes the prints, and how many bytes the prints
+ * of an hour of music may take. From that it works out the plan, which is how many bits a second go into each of two files:
+ *
+ *     file 0   the first slice of every block. Every search reads all of it.
+ *     file 1   the other slices. Only read for the few songs that the first slices pick.
+ *
+ * A small budget gives one slice and no second file. A bigger one makes the first file bigger too, and a search slower: a device
+ * with more room for prints is taken to have more time for them as well.
+ *
+ *     slices_find_t *f = slices_find_create(0, 0, 150000);            // any range, 150 KB an hour
+ *     slices_t *s = slices_find_maker(f);                             // makes prints that fit it: slices_put, slices_end
+ *
+ *     slices_find_start(f);
+ *     slices_find_heard(f, pcm, n);                                   // whenever there is sound, also during what follows
+ *     once about 10 seconds were heard, and again later if no song was named:
+ *         slices_find_part(f);
+ *         for each song: slices_find_song(f, song, first, blocks);
+ *         n = slices_find_few(f, songs);
+ *         for each of those: slices_find_whole(f, song, first, rest, blocks);
+ *         if (slices_find_answer(f, &hit, NULL, NULL)) ...
+ *
+ * Each part compares every song again, with all that was heard by then. Not yet: one that only brings the places it kept up to
+ * what was heard since. Not for more than one task at a time.
+ */
+#define SLICES_FEW    60                     /* songs that are compared with all their slices */
+#define SLICES_BEST   12
+#define SLICES_CHANCE 10.0f                  /* the worth that the best of very many unrelated places has: with 80 songs, 7 to 10 */
+#define SLICES_SURE   4.0f                   /* a first value, from 100 songs: to be set again with a whole library */
+
+slices_plan_t slices_plan_for(long bytes_an_hour);                     /* the plan for that budget */
+long   slices_bytes_an_hour(slices_plan_t plan, int file);             /* what file 0 or 1 comes to; any other number: both */
+
+/* like: slices_fit's. worth: how far that is above what any place of any song has, in their spreads. at: the sample of the song at
+ * which what was heard began */
+typedef struct { uint32_t song; float like, worth; long at; } slices_hit_t;
+typedef struct slices_find slices_find_t;
+/* The same recording in another length, or a copy: not a rival. NULL: there are none */
+typedef bool (*slices_kin_t)(void *arg, uint32_t a, uint32_t b);
+
+/* low, high: as for slices_create. NULL: no memory, or no room for a slice in that range. About 1 MB */
+slices_find_t *slices_find_create(int low, int high, long bytes_an_hour);
+/* With a plan of your own (slices_plan_make): another split between the two files than the budget alone gives */
+slices_find_t *slices_find_create_with(int low, int high, slices_plan_t plan);
+void   slices_find_destroy(slices_find_t *f);
+slices_plan_t slices_find_plan(const slices_find_t *f);
+slices_t *slices_find_maker(const slices_find_t *f);                   /* a new one each time; yours to destroy */
+void   slices_find_start(slices_find_t *f);                            /* a new listening begins */
+void   slices_find_heard(slices_find_t *f, const int16_t *pcm, size_t n);      /* the last SLICES_LONG seconds count */
+float  slices_find_seconds(const slices_find_t *f);                    /* how much was heard, of what counts */
+/* The songs that follow are compared with all that was heard up to now. False: too little was heard */
+bool   slices_find_part(slices_find_t *f);
+void   slices_find_song(slices_find_t *f, uint32_t song, const uint8_t *first, int blocks);
+/* The songs to give once more with all their slices, the likeliest first; how many. 0 if a plan has one slice */
+int    slices_find_few(const slices_find_t *f, uint32_t songs[SLICES_FEW]);
+void   slices_find_whole(slices_find_t *f, uint32_t song, const uint8_t *first, const uint8_t *rest, int blocks);
+/* The best songs of this part, the best first; how many. sure: how far the first's worth is ahead of the best other recording's,
+ * or of SLICES_CHANCE if that is more */
+int    slices_find_best(const slices_find_t *f, slices_hit_t out[SLICES_BEST], float *sure, slices_kin_t kin, void *arg);
+/* The song, if the first is SLICES_SURE ahead */
+bool   slices_find_answer(const slices_find_t *f, slices_hit_t *out, slices_kin_t kin, void *arg);
+
+/* ---- a scan ----
+ *
+ * The cheap first look at a whole library, for prints of one wave slice. It wants the blocks of all songs in one row, in the
+ * order of the places of their slices (slices_hz), each with its song and its number in the song. Then what was heard is cut
+ * only once for each place, and never kept for more than one. Each block is laid on the last SLICES_SCAN seconds heard by
+ * itself, wherever it fits best; a song's blocks that agree about where the listening began add up.
+ *
+ * bits: what was heard is cut down to its signs, too, and signs are compared with signs, a second of a slice in one word. That is
+ * some ten times less work, for a small computer, and finds less: with 80 songs under noise as loud as they are, the right
+ * song was the first in 66 of 100 clips instead of 75 (a slice 20 Hz wide, from 300 Hz). Only for slices up to 64 Hz wide.
+ *
+ *     slices_scan_t *sc = slices_scan_create(plan, false);
+ *     slices_scan_heard(sc, pcm, n);                  // 10 seconds or more
+ *     if (slices_scan_part(sc)) {
+ *         for each block of the row: slices_scan_block(sc, song, block, record);
+ *         n = slices_scan_best(sc, hits, NULL, NULL); // the songs to look at closely: slices_fit, or slices_find_whole
+ *     }
+ */
+#define SLICES_SCAN      10                  /* seconds */
+#define SLICES_SCAN_TOPS 3                   /* places of a block that are kept */
+typedef struct slices_scan slices_scan_t;
+/* plan: one with a single wave slice. NULL: no memory, or no such plan. About 0.3 MB */
+slices_scan_t *slices_scan_create(slices_plan_t plan, bool bits);
+void   slices_scan_destroy(slices_scan_t *sc);
+void   slices_scan_start(slices_scan_t *sc);
+void   slices_scan_heard(slices_scan_t *sc, const int16_t *pcm, size_t n);
+bool   slices_scan_part(slices_scan_t *sc);                            /* false: fewer than SLICES_SCAN seconds were heard */
+void   slices_scan_block(slices_scan_t *sc, uint32_t song, int block, const uint8_t *record);
+/* The best songs, the best first; how many. like: as slices_fit's, of the blocks that agree; worth: how far above what a block
+ * has at any place, in its spreads; at: the sample of the song at which the last SLICES_SCAN seconds began, before it if < 0 */
+int    slices_scan_best(const slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices_kin_t kin, void *arg);
+
 /* What adds up, for tests and for telling: 0 plain C, 1 Apple's Accelerate, 2 the ESP32-S31's SIMD (on its core 1 only, and only
  * after it has given what plain C gives) */
 int    slices_sums(void);
