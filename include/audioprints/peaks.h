@@ -11,8 +11,18 @@
  * second, each against the tone beside it, and they are laid on the song's few tones over time. Where the song has a tone, the room
  * has to have more of it than of the tone below.
  *
- * So far: making both sides, and comparing what was heard with one song. Not yet: a search over a library that needn't read all of
- * it, and anything smaller than tables of 1.6 MB for the tones, which the S31 will need.
+ * The search goes on while it listens, as that of the first kind does. With each new piece of sound the places kept so far are
+ * compared with the new sound only, and the worst go. Songs not yet looked at are compared with all that was heard so far, each
+ * song once; its best places get in if they beat the worst that is kept.
+ *
+ *     peaks_find_start
+ *     while listening: peaks_put, peaks_room, peaks_find_heard, 16 times a second
+ *     when peaks_find_looks >= PEAKS_FIRST:  peaks_find_part, then peaks_find_song and peaks_find_look for some of the songs
+ *     again with more sound, until no song is left: peaks_find_all
+ *     then every few seconds:                peaks_find_part, peaks_find_answer
+ *
+ * Not yet: anything that needn't read every song's print once, and anything smaller than tables of 1.6 MB for the tones, which the
+ * S31 will need.
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -50,3 +60,41 @@ void peaks_room(peaks_room_t *r, const float level[PEAKS_LEVELS], float out[PEAK
  * unrelated songs have around 0. at: the look of the song, in looks of the room, at which the listening began. Only places where
  * all that was heard lies within the song. Returns 0 if there is none, or no memory. */
 float peaks_fit(const float (*heard)[PEAKS_TONES], int looks, const uint8_t *song, int steps, int *at);
+
+/* ---- which song of many ---- */
+
+#define PEAKS_FIRST 48                       /* looks heard before the first part: 3 s */
+#define PEAKS_LONG  480                      /* and at most: 30 s */
+#define PEAKS_LEAST 8                        /* moments of what was heard that must lie within the song: 2 s */
+#define PEAKS_SPOTS 1000                     /* places that are kept */
+#define PEAKS_FEW   60                       /* and in the end */
+#define PEAKS_EACH  12                       /* of one song at most */
+#define PEAKS_BEST  12
+#define PEAKS_SURE  2.0f                     /* tried with 100 songs under eight voices: no wrong song was named, from 1.5 on */
+
+/* worth: how far above what chance gives at one place, in its spreads; the best of a million unrelated places has about 5.
+ * at: the look of the song, in looks of the room, at which the listening began; may lie before the song */
+typedef struct { uint32_t song; float like, worth; int at; } peaks_hit_t;
+typedef struct peaks_find peaks_find_t;
+/* Up to n moments of a song's print; how many there were */
+typedef int  (*peaks_read_t)(void *arg, uint32_t song, int step, int n, uint8_t *out);
+/* The same recording in another length, or a copy: not a rival. NULL: there are none */
+typedef bool (*peaks_kin_t)(void *arg, uint32_t a, uint32_t b);
+
+peaks_find_t *peaks_find_create(void);       /* about 0.5 MB */
+void peaks_find_destroy(peaks_find_t *f);
+void peaks_find_start(peaks_find_t *f);
+void peaks_find_heard(peaks_find_t *f, const float v[PEAKS_TONES]);      /* every look peaks_room gives; those after PEAKS_LONG are ignored */
+int  peaks_find_looks(const peaks_find_t *f);
+/* Brings the places kept so far up to what was heard, and lets go of the worst. The songs that follow are compared with just as
+ * much. False if it is too early for that. */
+bool peaks_find_part(peaks_find_t *f, peaks_read_t read, void *arg);
+/* A print, in as many pieces as it is read in: whole moments, but any number of them */
+void peaks_find_song(peaks_find_t *f, uint32_t song);
+void peaks_find_look(peaks_find_t *f, const uint8_t *steps, size_t n);
+void peaks_find_all(peaks_find_t *f);        /* every song was compared */
+/* The best songs so far, the best first; returns how many. sure: how far the first's worth is ahead of the best unrelated song's,
+ * or of what the best of very many unrelated places usually has, if that is more */
+int  peaks_find_best(peaks_find_t *f, peaks_hit_t out[PEAKS_BEST], float *sure, peaks_kin_t kin, void *arg);
+/* The song, once every song was compared and the first is PEAKS_SURE ahead */
+bool peaks_find_answer(peaks_find_t *f, peaks_hit_t *out, peaks_kin_t kin, void *arg);

@@ -38,6 +38,18 @@ static int print_of(const int16_t *pcm, size_t n, uint8_t *out)
     return steps;
 }
 
+typedef struct { const uint8_t *print[3]; int steps[3]; } lib_t;
+static lib_t lib;
+static int read_lib(void *arg, uint32_t song, int step, int n, uint8_t *out)
+{
+    const lib_t *l = arg;
+    const int i = (int)song - 10;
+    if (step < 0 || step >= l->steps[i]) return 0;
+    if (n > l->steps[i] - step) n = l->steps[i] - step;
+    memcpy(out, l->print[i] + step * PEAKS_STEP, (size_t)n * PEAKS_STEP);
+    return n;
+}
+
 int main(void)
 {
     unsigned seed = 7;
@@ -85,6 +97,38 @@ int main(void)
     CHECK(like[1] > 1.8f * like[0] && like[1] > 1.8f * like[2]);
     CHECK(abs(at[1] - FROM / PEAKS_ROOM) <= 3);                  /* within a fifth of a second: its tones last 0.3 s and more */
     CHECK(peaks_fit((const float (*)[PEAKS_TONES])heard, looks, print[1], 3, NULL) == 0);      /* shorter than what was heard */
+
+    /* the search: after 3 s every song is looked at once, then the places kept are brought up to the rest that was heard */
+    lib = (lib_t){ { print[0], print[1], print[2] }, { steps[0], steps[1], steps[2] } };
+    peaks_find_t *f = peaks_find_create();
+    peaks_hit_t best[PEAKS_BEST], hit;
+    float sure = 0;
+    CHECK(f);
+    CHECK(!peaks_find_part(f, read_lib, &lib));
+    for (int t = 0; t < PEAKS_FIRST; t++) peaks_find_heard(f, heard[t]);
+    CHECK(peaks_find_part(f, read_lib, &lib));
+    for (int i = 0; i < 3; i++) {
+        peaks_find_song(f, (uint32_t)i + 10);
+        for (int k = 0; k < steps[i]; k += 7) peaks_find_look(f, print[i] + k * PEAKS_STEP, (size_t)(steps[i] - k < 7 ? steps[i] - k : 7));
+    }
+    peaks_find_all(f);
+    CHECK(!peaks_find_answer(f, &hit, NULL, NULL) || hit.song == 11);
+    for (int t = PEAKS_FIRST; t < looks; t++) peaks_find_heard(f, heard[t]);
+    CHECK(peaks_find_part(f, read_lib, &lib));
+    const int n = peaks_find_best(f, best, &sure, NULL, NULL);
+    CHECK(n >= 1 && best[0].song == 11);
+    printf("search: song %u at look %d, like %.3f (comparing with it alone gave %.3f), worth %.1f, ahead by %.1f\n", (unsigned)best[0].song, best[0].at, (double)best[0].like, (double)like[1], (double)best[0].worth, (double)sure);
+    CHECK(abs(best[0].at - at[1]) <= 1 && fabsf(best[0].like - like[1]) < 0.02f);
+    CHECK(sure > PEAKS_SURE && peaks_find_answer(f, &hit, NULL, NULL) && hit.song == 11);
+    /* a clip that begins before the song does: its first 3 s are another sound */
+    peaks_find_start(f);
+    for (int t = 0; t < looks; t++) peaks_find_heard(f, heard[t]);
+    lib.print[1] += 60 * PEAKS_STEP; lib.steps[1] -= 60;                          /* the song now begins 60 moments later than it did */
+    CHECK(peaks_find_part(f, read_lib, &lib));
+    for (int i = 0; i < 3; i++) { peaks_find_song(f, (uint32_t)i + 10); peaks_find_look(f, lib.print[i], (size_t)lib.steps[i]); }
+    peaks_find_all(f);
+    CHECK(peaks_find_best(f, best, &sure, NULL, NULL) >= 1 && best[0].song == 11 && abs(best[0].at - (at[1] - 60 * PEAKS_EVERY)) <= 1 && best[0].at < 0);
+    peaks_find_destroy(f);
     puts("peaks OK");
     return 0;
 }
