@@ -10,6 +10,6 @@
   "frameworks": "*",
   "platforms": ["espressif32", "native"],
   "headers": ["audioprints/slices.h", "audioprints/print.h", "audioprints/tones.h", "audioprints/rough.h", "audioprints/peaks.h"],
-  "examples": [{ "name": "which_song", "base": "examples", "files": ["which_song.c"] }],
+  "examples": [{ "name": "which_song_slices", "base": "examples", "files": ["which_song_slices.c"] }, { "name": "which_song", "base": "examples", "files": ["which_song.c"] }],
   "export": { "exclude": [".git", ".github", ".gitignore", "dist", "docs/*.png", "test", "idf_component.yml"] }
 }

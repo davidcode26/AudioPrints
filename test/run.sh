@@ -49,4 +49,10 @@ $CC "$HERE/src/print.c" "$HERE/src/tones.c" "$HERE/src/rough.c" "$HERE/examples/
 grep -q "song2.wav, the clip begins 2[01]\.[0-9] s" "$OUT/which.txt"
 if "$OUT/which_song" "$OUT/other.wav" "$OUT/song1.wav" "$OUT/song2.wav" "$OUT/song3.wav" > "$OUT/none.txt"; then echo "named a song that wasn't there" >&2; cat "$OUT/none.txt" >&2; exit 1; fi
 tail -1 "$OUT/none.txt"
+echo "== the same with slices"
+$CC "$HERE/src/slices.c" "$HERE/examples/which_song_slices.c" -o "$OUT/which_song_slices" -lm
+"$OUT/which_song_slices" "$OUT/clip.wav" "$OUT/song1.wav" "$OUT/song2.wav" "$OUT/song3.wav" | tee "$OUT/which_slices.txt"
+grep -q "song2.wav, the clip begins 21\.[0-9] s" "$OUT/which_slices.txt"
+if "$OUT/which_song_slices" "$OUT/other.wav" "$OUT/song1.wav" "$OUT/song2.wav" "$OUT/song3.wav" > "$OUT/none_slices.txt"; then echo "named a song that wasn't there" >&2; cat "$OUT/none_slices.txt" >&2; exit 1; fi
+tail -1 "$OUT/none_slices.txt"
 echo "AUDIOPRINTS OK"

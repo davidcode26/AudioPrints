@@ -123,6 +123,18 @@ case SLICES_SEARCHING: break;
 
 `read_narrow` and `read_wide` are your functions: the search calls them when it wants some blocks of a song's print again. Without wide prints, give `(slices_plan_t){ 0 }` and `NULL`.
 
+[examples/which_song_slices.c](examples/which_song_slices.c) is all of that as a small program for WAV files of any rate; it also shows one way to bring sound to one channel at 8,000 samples a second:
+
+```bash
+cc -std=c11 -O2 -Iinclude src/slices.c examples/which_song_slices.c -lm -o which_song_slices
+```
+
+```bash
+./which_song_slices clip.wav song1.wav song2.wav song3.wav
+```
+
+It answers with a line like `after 16.0 s: song2.wav, the clip begins 21.2 s into it`. Give it a clip of 30 s or more.
+
 For the other uses, [slices.h](include/audioprints/slices.h) has:
 
 | To | Use |
@@ -159,7 +171,7 @@ Every function of theirs is marked as deprecated, so gcc and clang say so wherev
 #include "audioprints/print.h"
 ```
 
-[examples/which_song.c](examples/which_song.c) is a small program for WAV files that uses the first kind. There is no such example for slices yet.
+[examples/which_song.c](examples/which_song.c) is the example for the first kind.
 
 ## Test
 
