@@ -57,6 +57,13 @@ static int print_of(slices_plan_t plan, int low, int high, const int16_t *pcm, s
     return blocks;
 }
 
+typedef struct { size_t R; uint8_t *print[8]; int nb[8]; } find_lib_t;
+static int find_read(void *arg, uint32_t song, int first, int n, uint8_t *out)
+{
+    const find_lib_t *l = arg; int got = 0;
+    for (; got < n && first + got < l->nb[song]; got++) memcpy(out + l->R * (size_t)got, l->print[song] + l->R * (size_t)(first + got), l->R);
+    return got;
+}
 int main(void)
 {
     enum { N = SECS * SLICES_RATE, BLOCKS = SECS / SLICES_BLOCK };
@@ -212,13 +219,68 @@ int main(void)
             slices_scan_block(sc, SONGS, 0, print[0]);                   /* no such song: nothing */
             CHECK(slices_scan_best(sc, again, NULL, NULL) == n);
             for (int i = 0; i < n; i++) CHECK(again[i].song == hit[i].song && again[i].at == hit[i].at && again[i].like == hit[i].like && fabsf(again[i].worth - hit[i].worth) <= 1e-3f * fabsf(hit[i].worth) + 1e-3f);
-            /* more sound: the scan is of nothing until it is told to take what was heard again */
+            /* more sound: the scan stays one of what had been heard when it began */
             slices_scan_heard(sc, clip, 400);
-            CHECK(slices_scan_best(sc, again, NULL, NULL) == 0);
+            CHECK(slices_scan_best(sc, again, NULL, NULL) == n && again[0].song == hit[0].song && again[0].at == hit[0].at);
             slices_scan_destroy(sc);
         }
         for (int i = 0; i < SONGS; i++) { free(all[i]); free(print[i]); }
         free(clip);
+    }
+    /* sound that keeps coming: a song is named, followed to its end though the clocks drift apart, and then the next one */
+    {
+        enum { SONGS = 5 };
+        slices_plan_t plan, wide;
+        CHECK(slices_plan_make(&plan, 20, 1) && slices_plan_make(&wide, 160, 4) && !slices_find_create(wide, SONGS));
+        const size_t R = slices_record(plan);
+        int16_t *all[SONGS]; find_lib_t lib = { .R = R };
+        for (int i = 0; i < SONGS; i++) {
+            all[i] = malloc(sizeof(int16_t) * (size_t)N); lib.print[i] = malloc(R * (BLOCKS + 2)); CHECK(all[i] && lib.print[i]); song(700 + (unsigned)i, all[i], N);
+            lib.nb[i] = print_of(plan, 0, 0, all[i], N, lib.print[i], 0);
+        }
+        for (int drift = -1; drift <= 1; drift++) {                      /* 200 millionths slow, right, fast */
+            const double step = 1 + drift * 200e-6;
+            slices_find_t *f = slices_find_create(plan, SONGS);
+            slices_hit_t hit;
+            CHECK(f);
+            slices_find_start(f);
+            CHECK(!slices_find_part(f) && slices_find_now(f, find_read, &lib, NULL, NULL, &hit) == SLICES_SEARCHING && hit.like == 0);
+            unsigned seed = 9;
+            int16_t piece[SLICES_RATE];
+            int named = -1, off = -1, again = -1, state = SLICES_SEARCHING; double worst = 0;
+            /* song 3 from 4 s in to its end, then song 1 from 2 s in */
+            const double from[2] = { 4.0 * SLICES_RATE + 321, 2.0 * SLICES_RATE + 55 };
+            const int first = (int)((N - from[0]) / step / SLICES_RATE) - 1, total = first + 40;
+            for (int sec = 0; sec < total; sec++) {
+                const int which = sec < first ? 3 : 1; const double base = from[sec < first ? 0 : 1] - (sec < first ? 0 : first) * (double)SLICES_RATE * step;
+                for (int i = 0; i < SLICES_RATE; i++) {
+                    const double at = base + ((double)sec * SLICES_RATE + i) * step; const int i0 = (int)at;
+                    const double x = i0 + 1 < N ? all[which][i0] + (at - i0) * (all[which][i0 + 1] - all[which][i0]) : 0;
+                    piece[i] = (int16_t)(x / 2 + (int)(rnd(&seed) % 2001) - 1000);
+                }
+                slices_find_heard(f, piece, SLICES_RATE);
+                if (state != SLICES_ON && sec % 5 == 4 && slices_find_part(f)) {
+                    for (int L = 0; L < BLOCKS + 2; L++) for (int i = 0; i < SONGS; i++) if (L < lib.nb[i]) slices_scan_block(slices_find_scan(f), (uint32_t)i, L, lib.print[i] + R * (size_t)L);
+                    slices_find_all(f);
+                }
+                const int now = slices_find_now(f, find_read, &lib, NULL, NULL, &hit);
+                if (now == SLICES_ON) {
+                    CHECK(hit.song == (sec < first + SLICES_ON_SECONDS + SLICES_GONE_SECONDS && off < 0 ? 3u : 1u));
+                    if (hit.song == 3 && named < 0) named = sec + 1;
+                    if (hit.song == 1 && again < 0) again = sec + 1 - first;
+                    const double truth = base + (double)(sec + 1) * SLICES_RATE * step;
+                    if (hit.song == (unsigned)which && fabs(hit.at - truth) > worst) worst = fabs(hit.at - truth);
+                    CHECK(!(state == SLICES_ON) || !slices_find_part(f));        /* no scan while a song is on */
+                }
+                if (now == SLICES_OFF) { CHECK(state == SLICES_ON && off < 0 && sec >= first); off = sec + 1 - first; }
+                CHECK(!(named >= 0 && sec < first) || now == SLICES_ON);         /* once named it stays on until it ends */
+                state = now;
+            }
+            printf("clocks %+d millionths apart: named after %d s, followed for %d s to within %.0f ms; off %d s after it ended, the next song named %d s after it began\n", drift * 200, named, first - named, worst / 8, off, again);
+            CHECK(named >= 0 && named <= 15 && worst <= 2 * plan.every && off >= 0 && off <= SLICES_ON_SECONDS + SLICES_GONE_SECONDS + 2 && again >= 0 && state == SLICES_ON);
+            slices_find_destroy(f);
+        }
+        for (int i = 0; i < SONGS; i++) { free(all[i]); free(lib.print[i]); }
     }
     for (int i = 0; i < 3; i++) free(pcm[i]);
     printf("slices OK\n");

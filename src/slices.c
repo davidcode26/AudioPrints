@@ -526,6 +526,7 @@ struct slices_heard {
     slices_plan_t plan;
     store_t heard;
     int n;                                   /* samples of a place that are compared: whole seconds; 0: not worked out */
+    int most;                                /* no more of them than this; 0: all that is kept */
     kept_t **kept; int room, nkept;          /* every place that a song asked for since sound came last */
 };
 
@@ -591,7 +592,7 @@ static const kept_t *heard(slices_heard_t *h, int hz)
 static int heard_n(slices_heard_t *h)
 {
     const int sec = RATE / h->plan.every;
-    if (!h->n) { const int c = h->heard.count < h->heard.kept ? h->heard.count : h->heard.kept; h->n = c / sec * sec; }
+    if (!h->n) { int c = h->heard.count < h->heard.kept ? h->heard.count : h->heard.kept; if (h->most && c > h->most) c = h->most; h->n = c / sec * sec; }
     return h->n;
 }
 /* What was heard, laid on a song wherever its first sample falls on one of the song's samples from..to, counted from the
@@ -733,8 +734,7 @@ void slices_scan_destroy(slices_scan_t *sc)
 void slices_scan_start(slices_scan_t *sc) { store_start(&sc->heard); sc->part = false; }
 void slices_scan_heard(slices_scan_t *sc, const int16_t *pcm, size_t n)
 {
-    store_put(&sc->heard, pcm, n);
-    sc->part = false;                        /* what is compared is other sound now */
+    store_put(&sc->heard, pcm, n);           /* what a scan is going through stays what it was when it began */
 }
 bool slices_scan_part(slices_scan_t *sc)
 {
@@ -869,4 +869,118 @@ int slices_scan_best(slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices_ki
             .worth = spread > 0 ? (float)((best->best - mean) / spread) : 0, .at = (long)best->at * sc->plan.every + sc->since };
     }
     return n;
+}
+
+/* ---- which song is on, and where in it: scans, the songs they name, and the one that is followed ---- */
+
+#define FIND_KEPT    24                      /* songs with a place that are kept between scans */
+#define FIND_AROUND  (RATE / 10)             /* a song is looked for this far either side of where it should be */
+#define FIND_SAME    (RATE * 3 / 10)         /* a song that a scan names again this near is the one that is kept */
+#define FIND_BLOCKS  16
+typedef struct { uint32_t song; int64_t shift; float like; } find_song_t;       /* shift: where the song is, less the sound that has come */
+struct slices_find {
+    slices_plan_t plan;
+    slices_scan_t *scan; slices_heard_t *heard;
+    int64_t fed, part;                       /* samples of sound so far; and when the scan began */
+    bool scanning;
+    find_song_t kept[FIND_KEPT]; int nkept;
+    bool on; find_song_t now; int64_t good;  /* the song that is on; and how much sound had come when it fitted last */
+};
+slices_find_t *slices_find_create(slices_plan_t plan, uint32_t tracks)
+{
+    slices_find_t *f = calloc(1, sizeof *f);
+    if (!f) return NULL;
+    f->plan = plan;
+    f->scan = slices_scan_create(plan, tracks); f->heard = f->scan ? slices_heard_create(plan) : NULL;
+    if (!f->scan || !f->heard || slices_record(plan) != SCAN_REC) { slices_find_destroy(f); return NULL; }
+    return f;
+}
+void slices_find_destroy(slices_find_t *f)
+{
+    if (!f) return;
+    slices_scan_destroy(f->scan); slices_heard_destroy(f->heard); free(f);
+}
+void slices_find_start(slices_find_t *f)
+{
+    slices_scan_start(f->scan); slices_heard_start(f->heard);
+    f->fed = 0; f->scanning = f->on = false; f->nkept = 0;
+}
+void slices_find_heard(slices_find_t *f, const int16_t *pcm, size_t n)
+{
+    slices_scan_heard(f->scan, pcm, n); slices_heard_put(f->heard, pcm, n);
+    f->fed += (int64_t)n;
+}
+bool slices_find_part(slices_find_t *f)
+{
+    if (f->on || !slices_scan_part(f->scan)) return false;
+    f->part = f->fed; f->scanning = true;
+    return true;
+}
+slices_scan_t *slices_find_scan(slices_find_t *f) { return f->scan; }
+void slices_find_all(slices_find_t *f)
+{
+    slices_hit_t hit[SLICES_BEST];
+    if (!f->scanning) return;
+    f->scanning = false;
+    const int n = slices_scan_best(f->scan, hit, NULL, NULL);
+    for (int i = 0; i < n; i++) {
+        const int64_t shift = (int64_t)hit[i].at - f->part;
+        int k = 0, worst = 0;
+        for (; k < f->nkept; k++) {
+            if (f->kept[k].song == hit[i].song && llabs(f->kept[k].shift - shift) <= FIND_SAME) break;
+            if (f->kept[k].like < f->kept[worst].like) worst = k;
+        }
+        if (k < f->nkept) continue;          /* it is kept, and where it is has been followed since */
+        if (f->nkept < FIND_KEPT) k = f->nkept++; else k = worst;
+        f->kept[k] = (find_song_t){ .song = hit[i].song, .shift = shift, .like = -1 };      /* not laid on yet */
+    }
+}
+/* How many seconds of what was heard are laid on a song */
+static void find_use(slices_find_t *f, int seconds)
+{
+    const int most = seconds * (RATE / f->plan.every);
+    if (f->heard->most != most) { forget(f->heard); f->heard->most = most; }
+}
+/* A song laid on near where it should be now: how like, and where it is. -1: it has ended, or cannot be read */
+static float find_fit(slices_find_t *f, find_song_t *s, slices_read_t read, void *arg)
+{
+    uint8_t rec[FIND_BLOCKS * SCAN_REC];
+    const long at = (long)(s->shift + f->fed);
+    int first, blocks;
+    slices_near(f->heard, at, FIND_AROUND, &first, &blocks);
+    if (blocks > FIND_BLOCKS) blocks = FIND_BLOCKS;
+    const int got = blocks > 0 ? read(arg, s->song, first, blocks, rec) : 0;
+    if (got <= 0) return -1;
+    long found = at;
+    const float like = slices_fit_near(f->heard, rec, first, got, at, FIND_AROUND, &found);
+    if (like > 0) s->shift = (int64_t)found - f->fed;       /* where it was found is where it is looked for next: clocks drift */
+    return like;
+}
+int slices_find_now(slices_find_t *f, slices_read_t read, void *arg, slices_kin_t kin, void *kin_arg, slices_hit_t *out)
+{
+    *out = (slices_hit_t){ 0 };
+    if (f->on) {
+        find_use(f, SLICES_ON_SECONDS);
+        find_song_t s = f->now;
+        const float like = find_fit(f, &s, read, arg);
+        if (like >= SLICES_GOES_ON) { f->now = s; f->now.like = like; f->good = f->fed; }
+        *out = (slices_hit_t){ .song = f->now.song, .like = like > 0 ? like : 0, .at = (long)(f->now.shift + f->fed) };
+        if (like < 0 || f->fed - f->good > (int64_t)SLICES_GONE_SECONDS * RATE) { f->on = false; f->nkept = 0; return SLICES_OFF; }
+        return SLICES_ON;
+    }
+    find_use(f, 0);
+    for (int i = 0; i < f->nkept; ) {
+        f->kept[i].like = find_fit(f, &f->kept[i], read, arg);
+        if (f->kept[i].like < 0) f->kept[i] = f->kept[--f->nkept]; else i++;       /* ended */
+    }
+    for (int i = 1; i < f->nkept; i++) for (int j = i; j > 0 && f->kept[j - 1].like < f->kept[j].like; j--) { const find_song_t t = f->kept[j]; f->kept[j] = f->kept[j - 1]; f->kept[j - 1] = t; }
+    if (!f->nkept) return SLICES_SEARCHING;
+    /* the first against the best song that is not it, nor the same recording in another length */
+    const find_song_t *best = &f->kept[0];
+    float next = SLICES_FLOOR;
+    for (int i = 1; i < f->nkept; i++) if (f->kept[i].song != best->song && !(kin && kin(kin_arg, best->song, f->kept[i].song))) { if (f->kept[i].like > next) next = f->kept[i].like; break; }
+    *out = (slices_hit_t){ .song = best->song, .like = best->like, .worth = best->like / next, .at = (long)(best->shift + f->fed) };
+    if (best->like < SLICES_SURE * next) return SLICES_SEARCHING;
+    f->on = true; f->now = *best; f->good = f->fed; f->nkept = 0; f->scanning = false;
+    return SLICES_ON;
 }
