@@ -670,7 +670,9 @@ float slices_fit_near(slices_heard_t *h, const uint8_t *records, int first, int 
 
 /* ---- a scan: every block of a library by itself, in the order of the places of their slices ---- */
 
+#ifndef SPOTS
 #define SPOTS 4096                           /* places of songs that are kept: a power of 2 */
+#endif
 typedef struct { uint32_t song; int32_t at; float sum; uint16_t blocks; bool used; } scan_spot_t;
 struct slices_scan {
     slices_plan_t plan; bool bits;
@@ -728,17 +730,17 @@ bool slices_scan_part(slices_scan_t *sc)
     return true;
 }
 /* A place of a song goes into the table; the same place from another block of the song adds up */
-static void scan_keep(slices_scan_t *sc, uint32_t song, int32_t at, float sum)
+static void scan_keep(slices_scan_t *sc, uint32_t song, int32_t at, float sum, int blocks)
 {
     if (sum <= sc->floor) return;
     for (int round = 0; round < 2; round++) {
         uint32_t i = (song * 2654435761u ^ (uint32_t)at * 40503u) & (SPOTS - 1);
         for (int tried = 0; tried < SPOTS; tried++, i = (i + 1) & (SPOTS - 1)) {
             scan_spot_t *t = &sc->spot[i];
-            if (t->used && t->song == song && t->at == at) { t->sum += sum; t->blocks++; return; }
+            if (t->used && t->song == song && t->at == at) { t->sum += sum; t->blocks = (uint16_t)(t->blocks + blocks); return; }
             if (!t->used) {
                 if (sc->spots >= SPOTS * 3 / 4) break;
-                *t = (scan_spot_t){ .song = song, .at = at, .sum = sum, .blocks = 1, .used = true }; sc->spots++;
+                *t = (scan_spot_t){ .song = song, .at = at, .sum = sum, .blocks = (uint16_t)blocks, .used = true }; sc->spots++;
                 return;
             }
         }
@@ -890,7 +892,16 @@ void slices_scan_block(slices_scan_t *sc, uint32_t song, int block, const uint8_
         }
     }
     sc->all += all; sc->squares += squares; sc->counted += n - per + 1;
-    for (int t = 0; t < SLICES_SCAN_TOPS; t++) if (top[t] < n) scan_keep(sc, song, block * per - top[t], worth[t]);
+    for (int t = 0; t < SLICES_SCAN_TOPS; t++) if (top[t] < n) scan_keep(sc, song, block * per - top[t], worth[t], 1);
+}
+/* Two scans that heard the same and took different blocks of the library, on two cores for one: what the other kept comes
+ * into this one, and the same place of a song adds up as if one scan had taken all the blocks. */
+bool slices_scan_join(slices_scan_t *sc, const slices_scan_t *other)
+{
+    if (!sc->part || !other->part || sc->plan.every != other->plan.every || sc->bits != other->bits || sc->since != other->since) return false;
+    for (int k = 0; k < SPOTS; k++) if (other->spot[k].used) scan_keep(sc, other->spot[k].song, other->spot[k].at, other->spot[k].sum, other->spot[k].blocks);
+    sc->all += other->all; sc->squares += other->squares; sc->counted += other->counted;
+    return true;
 }
 int slices_scan_best(const slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices_kin_t kin, void *arg)
 {

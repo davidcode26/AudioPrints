@@ -200,6 +200,19 @@ int main(void)
             CHECK(hit[0].song == 104 && labs(hit[0].at - from - heard) <= 2 * plan.every);
             CHECK(hit[0].worth > hit[1].worth + (bits ? 1 : 3));          /* signs alone say less, and these made-up songs are thin */
             for (int i = 1; i < n; i++) CHECK(hit[i].song != hit[0].song && hit[i].like <= hit[i - 1].like);
+            /* two scans, each with half of the blocks, joined: the same as the one */
+            slices_scan_t *half[2] = { slices_scan_create(plan, bits), slices_scan_create(plan, bits) };
+            slices_hit_t both[SLICES_BEST];
+            CHECK(half[0] && half[1]);
+            slices_scan_start(half[0]); slices_scan_start(half[1]);
+            slices_scan_heard(half[0], clip, (size_t)heard); slices_scan_heard(half[1], clip, 4000);
+            CHECK(slices_scan_part(half[0]) && !slices_scan_join(half[0], half[1]));         /* the other has not heard it all */
+            slices_scan_heard(half[1], clip + 4000, (size_t)heard - 4000);
+            CHECK(slices_scan_part(half[1]));
+            for (int i = 0; i < rows; i++) slices_scan_block(half[i >= rows / 2], 100 + (uint32_t)row[i].song, row[i].block, row[i].rec);
+            CHECK(slices_scan_join(half[0], half[1]) && slices_scan_best(half[0], both, NULL, NULL) == n);
+            for (int i = 0; i < n; i++) CHECK(both[i].song == hit[i].song && both[i].at == hit[i].at && fabsf(both[i].like - hit[i].like) <= 1e-4f * hit[i].like && fabsf(both[i].worth - hit[i].worth) <= 1e-3f * fabsf(hit[i].worth) + 1e-3f);
+            slices_scan_destroy(half[0]); slices_scan_destroy(half[1]);
             slices_scan_destroy(sc);
         }
         for (int i = 0; i < rows; i++) free(row[i].rec);

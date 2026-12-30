@@ -143,6 +143,10 @@ bool   slices_scan_part(slices_scan_t *sc);                            /* false:
 void   slices_scan_block(slices_scan_t *sc, uint32_t song, int block, const uint8_t *record);
 /* The best songs, the best first; how many. like: as slices_fit's, of the blocks that agree; worth: how far above what a block
  * has at any place, in its spreads; at: as slices_fit's */
+/* On two cores: two scans are given the same sound, each takes its blocks of the library, and what the other kept comes into
+ * this one, as if it had taken them all. Divide the library between two places, so that each has its places' blocks one after
+ * the other, as ever. false: they did not hear the same. */
+bool   slices_scan_join(slices_scan_t *sc, const slices_scan_t *other);
 int    slices_scan_best(const slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices_kin_t kin, void *arg);
 
 /* What adds up, for tests and for telling: 0 plain C, 1 Apple's Accelerate, 2 the ESP32-S31's SIMD (on its core 1 only, and only
