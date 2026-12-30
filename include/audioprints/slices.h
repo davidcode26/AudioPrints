@@ -1,6 +1,6 @@
 #pragma once
 /*
- * A third kind of print, beside the other two (print.h, peaks.h), which are unchanged.
+ * The kind of print that is worked on. The two before it (print.h, peaks.h) are deprecated: audioprints/old.h.
  *
  * A slice is a narrow range of the sound, moved down to 0 Hz the way a radio does it, and kept as two bits a sample: the signs of
  * its two parts. A song is cut into blocks of 5 seconds, and a print holds one slice of each block, at the place where that block
@@ -44,7 +44,7 @@
  *     slices_heard_put(h, pcm, n);                    // what the microphone gives, whenever it gives some
  *     for each song: slices_fit(h, print, blocks, &at)
  *
- * NOT YET: which song of many, from a scan with 20 Hz and a closer look with 160 Hz.
+ * Which song of many, from a scan with 20 Hz and a closer look with 160 Hz: slices_find, further down.
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -177,7 +177,7 @@ int    slices_scan_best(slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices
  * SLICES_NEW_SECONDS alone haven't fitted for SLICES_CHANGED_SECONDS, if the song had been fitting at SLICES_WELL or more;
  * one that is hardly heard is given the longer time.
  *
- *     slices_find_t *f = slices_find_create(plan, tracks);
+ *     slices_find_t *f = slices_find_create(plan, wide, tracks);
  *     slices_find_heard(f, pcm, n);                           // all sound, always
  *     if (slices_find_part(f)) {                              // a scan, while no song is on
  *         slices_scan_block(slices_find_scan(f), ...);        // the library in its layers; sound may go on coming meanwhile

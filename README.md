@@ -2,7 +2,7 @@
 
 **Knows a recording by its sound, on a microcontroller, with no internet.**
 
-AudioPrints tells which song of your own library is playing in the room, where in the song it is, and which of your files are the same recording. It is plain C with no dependencies, made for an ESP32-S31 with a microphone and an SD card, and it runs the same on a Mac or an iPhone.
+AudioPrints tells which song of your own library is playing in the room, and where in the song it is. It is plain C with no dependencies, made for an ESP32-S31 with a microphone and an SD card, and it runs the same on a Mac or an iPhone.
 
 | ![A cassette deck's screen, stopped. The cassette's label shows a song's title, artist and cover with a small microphone beside them, and the display says: Heard nearby](docs/heard.png)<br>A song that plays in the room, named from the deck's own library | ![The same screen with lyrics in place of the cassette, the line that is being sung large and bright](docs/lyrics.png)<br>Its lyrics, in time with the room |
 |---|---|
@@ -14,158 +14,156 @@ AudioPrints tells which song of your own library is playing in the room, where i
 
 It is not a service that knows every song in the world. It knows the songs you give it, and for those it needs nothing but itself.
 
-> **How far it is.** AudioPrints runs every day in Tape Deck's Mac and iPhone apps. Its figures below come from simulated rooms and speakers; nobody has measured it with real ones yet. **It hasn't run on a real board yet;** on the ESP32-S31 it has only run in an emulator.
+> **How far it is.** A song's print is now made of **slices** ([slices.h](include/audioprints/slices.h)), and this page describes those. The two older kinds of print are [deprecated](#the-older-prints-are-deprecated): their code is still here and still works. Tape Deck's ordinary builds still use the older prints; its test builds use slices. The figures below come from real songs with computed noise, on a Mac and in an ESP32-S31 emulator. **Nothing here has been measured on a real board or in a real room yet.**
 
 ## What you can do with it
 
 - **Name the song that is playing nearby, offline.** A record player, a radio, a friend's speaker: if the song is in your library, the device shows its title and cover. Tape Deck counts it as a play and writes it into its listening history.
-- **Lyrics in time with the room.** AudioPrints says where in the song the sound is, to about a tenth of a second, and keeps following it. Tape Deck uses that to light up the right line of the song's lyrics while somebody else's speaker plays it: karaoke without pressing play.
-- **Tidy a music library.** Two files are the same recording if their prints fit: the MP3 and the FLAC of one song, the same album in two folders, two transfers of one tape. Tape Deck shows such a song once and picks the best file. Remixes, edits and live versions stay songs of their own.
-- **Sync between devices.** File names and tags differ from device to device; the sound doesn't. Tape Deck gives each song an ID that comes from its print, so play counts, history and playlists of a phone, a computer and several decks meet at the same song. A print is small enough to send along: about 9 KB a song.
-- **Recognize songs you don't have here.** A device that holds only the prints can still name the songs: 50,000 songs are about 570 MB of prints. Tape Deck does this in a group of devices: each gets the prints of the songs the others hold, and names those songs without having their files.
+- **Lyrics in time with the room.** AudioPrints says where in the song the sound is, to a sample of the slice (50 ms), and keeps following it, also when the two clocks drift apart. Tape Deck uses that to light up the right line of the song's lyrics while somebody else's speaker plays it.
+- **Notice that the song has changed.** A song that is on is let go about 8 s after another one begins, and the search starts again.
+- **Recognize songs you don't have here.** A device that holds only the prints can still name the songs: the print a scan needs is about 1.3 KB for a song of 4 minutes.
 
-## How it works
+Two things Tape Deck does with sound still rest on the older prints, because slices have no function of their own for them yet: telling that two files are one recording, and the ID a song gets from its sound.
 
-![How AudioPrints finds a song. Every song gets a print once: 36 tones an octave, eight times a second, 18 bytes every 0.48 s. The microphone becomes the same tones. A search narrows down from all songs by thin prints, to the best 200 by rough prints, to the best 30 by whole prints, to places in songs. There is an answer only when every song had its turn and one is clearly ahead; otherwise it listens on. A found song is followed step by step without searching](docs/how-it-works.svg)
+## How a slice is made
 
-1. **Sound becomes tones.** Eight times a second, `tones` measures how strong each of 36 tones an octave is, whatever the octave. No musical scale and no exact tuning is assumed, so it works for any kind of music.
-2. **Tones become a print.** Every 0.48 s, `print_pack` squeezes those 36 values into 18 bytes. A song of 4 minutes is about 9 KB. That is made once for each song and kept.
-3. **The microphone is compared with the prints.** After 4.8 s of sound the search begins. Every song gets its turn; the search asks you for the prints piece by piece, so they can stay on the card and never have to fit into memory.
-4. **It answers only when one song is clearly ahead** of all unrelated ones. Otherwise it listens on, up to 49 s, and then starts again with what it heard last.
-5. **A found song is followed.** From then on each new bit of sound only has to fit the song's next step, which costs almost nothing. Talk over the music doesn't end it. A refrain that comes twice leaves two possible places; all of them are followed until one is left.
+![How a slice is made. A song's sound, mono at 8,000 samples a second, is split into narrow ranges side by side from 20 to 3,600 Hz: each is turned down to 0 Hz with a cosine and a sine, low-passed, and kept at as many samples a second as it is Hz wide. Each block of 5 seconds tries its 16 loudest places, lays each on itself in the 10 seconds around, and keeps the one that is loud, high, unlike itself elsewhere and steady. Of that place only the signs of the two parts are written down, 2 bits a sample, after 4 zero bits and the middle in Hz in 12 bits: 27 bytes a block at 20 Hz, 202 at 160 Hz](docs/how-a-slice-is-made.svg)
 
-For large libraries, **rough prints** (3 bytes a second) pick the few songs worth reading whole, so most of the card is never touched.
+1. **The sound becomes narrow ranges.** A range of the sound is turned down to 0 Hz the way a radio tunes to a station, by a cosine and a sine of its middle, which gives two parts. A low-pass leaves only that range, and then it needs only as many samples a second as it is Hz wide. This is done for all places at once; they lie side by side from 20 Hz to 3,600 Hz. There are two widths: **20 Hz** (179 places) for a scan of a whole library, and **160 Hz** (22 places) for a closer look at the songs a scan names.
+2. **Each block of 5 seconds chooses one place.** The 16 loudest places of the block are tried as they would be heard: the signs of each are laid on its own sound everywhere in the block and the 2.5 s on each side. The place wins that is loud, high, steady, and fits nowhere else as well as in its place. So a slice goes where it will be found again, not where it is loudest.
+3. **Only the signs are kept.** A block's record is 4 bits that are 0, the middle of its slice in Hz in 12 bits, and 2 bits a sample: whether each of the two parts is above 0. All records of a library have one length, so any block can be read by itself. The wide slice may be thinned: only every 2nd, 4th or 8th sample is written down, and a print can be thinned later without the song.
+
+What the microphone hears is never reduced like that. Every place of it is kept whole for the last 30 s, and the place a block names is laid on that block's bits.
+
+## How a song is found
+
+1. **A scan, while no song is on.** With the last 10 s heard, the library's 20 Hz prints are gone through in layers: block 0 of every song, then block 1, and so on. Two seconds of each block are laid on every place of what was heard, signs on signs; its best places are then tried with the whole block and its neighbours. No block is read twice and nothing is sought on the card. The scan names up to 12 songs, each with a place.
+2. **Those songs are laid on the sound that follows,** in stretches of 5 s, at their place and up to half a second either side. A stretch that is aligned adds; one where the song fits better elsewhere takes away. A stretch that adds is laid on in the 160 Hz print as well, when there is one.
+3. **A song is named when it has added up to what no wrong song had,** and no other song still stands halfway there, unless the two are one recording.
+4. **Then it is on, and followed without a scan.** The last 10 s are laid on it near where it should be, and where it is found is where it is looked for next.
+5. **It is off** when it has ended, when nothing has fitted for 15 s, or sooner when another song has begun: when the newest 4 s alone haven't fitted for 5 s, if the song had been heard well. A song that is hardly heard is given the longer time.
 
 | | |
 |---|---|
-| A song's print | 18 bytes for each 0.48 s: about 9 KB for 4 minutes |
-| A rough print | 3 bytes for each 0.96 s: about 750 bytes a song |
-| Memory while listening | about 40 KB for the tones and 30 KB for the search, and 90 KB that may be slower |
-| Sound in | 16-bit samples, 8 to 192 kHz, any number of channels |
-| Needs | a C11 compiler and `libm`. No tables in the flash, single precision only |
+| A song's 20 Hz print | 27 bytes for each 5 s: about 1.3 KB for 4 minutes, 65 MB for 50,000 such songs |
+| A song's 160 Hz print, whole | 202 bytes for each 5 s: about 9.7 KB for 4 minutes. Thinned to every 4th sample: 52 bytes, 2.5 KB |
+| Memory while listening | about 0.7 MB for the scan and 72 bytes for each song, 0.9 MB for what was heard, and 0.9 MB more with a wide print. On the ESP32 most of it lies in PSRAM |
+| Memory while a print is made | about 0.3 MB |
+| Sound in | 16-bit samples, one channel, 8,000 a second: bringing sound to that is yours |
+| Needs | a C11 compiler and `libm`. On Apple's systems `-DAUDIOPRINTS_ACCELERATE` uses Accelerate for the spectra; the prints stay the same |
 
 ## How well it does
 
-Measured by Tape Deck's tests on a Mac, with a library of 1,085 songs and clips played through simulated rooms:
+Measured with real songs and computed noise; each line says with how many.
 
 | | |
 |---|---|
-| Songs named, each heard for 30 or 90 s after other music, clear rooms | 1,127 of 1,157 |
-| The same in difficult rooms (noise, echo, small speakers) | 916 of 1,157 |
-| Wrong names among those 2,314 | 2 |
-| Copies of one recording found among 32,566 pairs of about one length | 36 of 36, none wrong |
-| The right song among the 30 that rough prints pick, with 57,505 prints, after 20 s | 57 of 58 clips |
-| Comparing one song of 4.5 minutes on the S31 (emulator, SIMD) | 1.6 ms whole, 0.3 ms rough. The whole one is from before the song's own average was taken out, too: it takes longer now, not measured yet |
+| A scan of 10 s has the right song first, of 240 songs, with noise half as loud as the music / as loud / twice / four times as loud | 219 / 194 / 144 / 65 |
+| A song is named within 70 s, of 130 sessions, at the same four levels of noise | 130 / 125 / 118 / 64, after 23 to 38 s |
+| With both prints, the right song is over the bar after one stretch of 5 s, noise as loud as the music | 132 of 133 clips; of 20,000 wrong songs that scans named, none |
+| A song is let go after another one begins (60 songs, no noise to noise twice as loud) | half of them within 8 s; before this rule, 24 s |
+| The next song is named after it begins (the same 60 songs) | half of them within 20 s |
+| A song that is still on is let go by mistake, in an hour, with no noise / noise as loud / twice as loud (simulated) | 0 / 0.4 / 2.0 times |
+| One block of a scan on the S31 (emulator) | 0.072 ms on one core, 0.039 ms on both |
+| Making a print on the S31 (emulator), for a second of music | 15 ms at 20 Hz, 56 ms at 160 Hz |
 
-The limits were chosen with the same songs, so another library may do a little worse. All trials, also those that didn't work, are in Tape Deck's [SYNC.md](https://github.com/davidcode26/TapeDeck/blob/main/docs/SYNC.md), section 2a.
-
-## Design targets and limits
-
-**What it was designed for:**
-
-| Target | How |
-|---|---|
-| **An ESP32-S31 with a microphone and an SD card**, with nothing else to help: no phone, no computer, no internet | Plain C, single precision, no tables in the flash. The S31's SIMD does the comparing |
-| **A library of 50,000 songs** | No print is ever held in memory. The prints are about 570 MB on the card; a search reads small "thin" prints of all songs (14 MB for 50,000), then rough prints of the best 200, then whole prints of the best 30 |
-| **Little memory**, so the rest stays free for the device | About 160 KB while listening, 90 of it in slower memory. The way Tape Deck keeps the prints adds 2 bytes a song and two buffers of 64 KB |
-| **A slow card** | Nothing has a deadline: a slower card means a later answer, never a wrong one. With 1,085 songs a search read 32 to 35 KB a second |
-| **Never a wrong name** | An answer only when one song is clearly ahead of all unrelated ones |
-| **Listening all the time** | While there is only hiss, hum or a quiet room, neither the card nor the prints are touched |
-
-**How far that has been tried:**
-
-- **On a real ESP32-S31: not at all.** No board has run it yet. What follows is from an S31 emulator and from Macs and iPhones.
-- **50,000 songs: with made-up libraries, on a Mac.** Nobody had 50,000 songs to try, so the 1,085 real ones were also used in other keys and backwards: with 49,910 prints the right song was among the 200 picked in 97 of 100 clear clips after 17 s, and in 77 of 100 noisy ones. With 57,505 it was among the best 30 in 57 of 58 clips after 20 s.
-- **Speed on the S31: from the emulator.** One song of 4.5 minutes takes 0.15 ms with its thin print, 0.3 ms with its rough one and 1.6 ms whole. By that, going through 50,000 thin prints would take about 8 seconds of computing; how long a real card takes to deliver them is not known.
-- **Rooms: nearly all simulated.** Echo, noise and small speakers were computed, not recorded. One real song was measured at a real iPhone: loud, with drums and bass all the way through. It showed that only what changes in a song may count, so that is what is compared since.
+The limits were chosen with songs of the same library, so another library may do a little worse.
 
 **Limits that are part of the design:**
 
 - Only songs whose prints it has. It is no catalog of the world's music.
 - Only at the speed the song was recorded.
-- It needs about 5 s of sound before it searches, and compares 49 s at most. Half of the songs were named after 9 s with little noise, and after 29 s with much.
-- Of a long recording, Tape Deck prints the first 30 minutes.
-- Sound that is the same throughout, such as rain or a hum, can't be told apart.
-- The files of thin and rough prints for a large library are Tape Deck's (`src/lib/roughs`), not part of this folder; `rough.h` has what makes and compares them.
+- A scan needs 10 s of sound, and a song is named only after more sound has agreed with it.
+- Slices lie between 20 and 3,600 Hz. You can narrow that when a print is made, as Tape Deck's test builds do (300 to 3,500 Hz), for small speakers and microphones.
+- A block that is silent everywhere has no slice.
 
 ## Put it into your project
 
-**ESP-IDF or PlatformIO:** copy this folder into your project's `components/` and include `audioprints/print.h`. **Anything else:** compile the three files in `src/` with `-Iinclude`.
+**ESP-IDF or PlatformIO:** copy this folder into your project's `components/` and include `audioprints/slices.h`. **Anything else:** compile `src/slices.c` with `-Iinclude`; it needs none of the other files.
 
 The folder also has the files the two registries ask for, `idf_component.yml` for Espressif's and `library.json` for PlatformIO's. **It isn't published in either yet.** Until then PlatformIO can take it straight from here: `lib_deps = https://github.com/davidcode26/AudioPrints.git`. It has been built with ESP-IDF 6.1 only.
 
-A print of each song, made once and kept wherever you like:
+The two prints of each song, made once and kept wherever you like:
 
 ```c
-#include "audioprints/print.h"
+#include "audioprints/slices.h"
 
-static void to_print(void *arg, uint32_t n, const float v[TONES])
-{
-    if (n % TONES_STEP == 0) print_pack(v, my_print + n / TONES_STEP * PRINT_STEP);
-}
+slices_plan_t narrow, wide;
+slices_plan_make(&narrow, SLICES_SCAN_WIDTH, 1);        /* 20 Hz: 27 bytes a block */
+slices_plan_make(&wide, SLICES_CONFIRM_WIDTH, 1);       /* 160 Hz: 202 bytes a block; 4 in place of 1 keeps every 4th sample */
 
-tones_t *t = tones_create(44100, 2, to_print, NULL);    /* rate and channels of the decoded song */
-tones_feed(t, pcm, frames);                             /* as often as you like */
-tones_destroy(t);
+slices_t *s = slices_create(narrow, 0, 0);              /* slices anywhere; or say a range in Hz */
+uint8_t record[27];                                     /* slices_record(narrow) bytes */
+/* pcm: n samples of the song, one channel, 8,000 a second, in pieces of any length */
+while (slices_put(s, &pcm, &n, record)) keep(record);
+/* the song is over */
+while (slices_end(s, record)) keep(record);
+slices_destroy(s);
 ```
 
 Then the search, while the microphone listens:
 
 ```c
-print_find_t *f = print_find_create();
-print_find_start(f);
-/* for every value that tones gives for the microphone: */
-print_find_heard(f, v);
-/* now and then, once 4.8 s were heard: */
-if (print_find_part(f, read_steps, NULL)) {
-    /* the first time, give it every song, in as many pieces as you read them in */
-    print_find_song(f, id);
-    print_find_look(f, steps, n);
-    print_find_all(f);
-    /* then ask */
-    print_hit_t hit;
-    if (print_find_answer(f, &hit, read_steps, NULL, NULL)) { /* hit.song, and hit.at: where in it */ }
+slices_find_t *f = slices_find_create(narrow, wide, songs);    /* songs are numbered from 0 */
+slices_find_start(f);
+
+slices_find_heard(f, pcm, n);                           /* all sound, always */
+if (slices_find_part(f)) {                              /* a scan is due: no song is on, and 10 s were heard */
+    /* the 20 Hz prints in layers: block 0 of every song, then block 1 of every song that has one ... */
+    slices_scan_block(slices_find_scan(f), song, block, record);
+    slices_find_all(f);
+}
+slices_hit_t hit;
+switch (slices_find_now(f, read_narrow, read_wide, NULL, NULL, NULL, &hit)) {     /* every second or so */
+case SLICES_ON:        /* hit.song is on; hit.at: its sample that the next sound would be */ break;
+case SLICES_OFF:       /* it was on until now */ break;
+case SLICES_SEARCHING: break;
 }
 ```
 
-`read_steps` is your function: the search calls it when it wants part of a song's print again.
+`read_narrow` and `read_wide` are your functions: the search calls them when it wants some blocks of a song's print again. Without wide prints, give `(slices_plan_t){ 0 }` and `NULL`.
 
-[examples/which_song.c](examples/which_song.c) is all of that as a small program for WAV files:
-
-```bash
-cc -std=c11 -O2 -Iinclude src/tones.c src/print.c src/rough.c examples/which_song.c -lm -o which_song
-```
-
-```bash
-./which_song clip.wav song1.wav song2.wav song3.wav
-```
-
-It answers with a line like `after 6.0 s: song2.wav, the clip begins 21.6 s into it`.
-
-For the other uses, [print.h](include/audioprints/print.h) has:
+For the other uses, [slices.h](include/audioprints/slices.h) has:
 
 | To | Use |
 |---|---|
-| Follow a song once it is found, through talk | `print_go` |
-| Find where in the song it is when a part comes twice | `print_find_places` |
-| Tell whether two files are one recording | `print_same`, and `print_whole` with `print_alike` to pick the pairs worth checking |
-| Skip the search while there is only hiss, hum or silence | `tones_worth` |
-| Pick the few songs of a large library worth comparing | [rough.h](include/audioprints/rough.h) |
+| Say how many bits a second a print may take | `slices_plan`, `slices_bits`, `slices_record` |
+| Lay what was heard on one song, anywhere in it | `slices_heard_put`, `slices_fit` |
+| The same near a place that is about known | `slices_near`, `slices_fit_near` |
+| Scan a library without the rest | `slices_scan_create`, `slices_scan_block`, `slices_scan_best` |
+| Scan on more than one core | `slices_scan_hand`, `slices_scan_hand_block` |
 
-What AudioPrints leaves to you: decoding the songs, the microphone, and where the prints are kept. In Tape Deck those are [`src/lib/prints`](https://github.com/davidcode26/TapeDeck/tree/main/src/lib) (one file on the card), [`src/audio/ear`](https://github.com/davidcode26/TapeDeck/tree/main/src/audio) (when to listen and what to do with an answer) and [`src/work/printer`](https://github.com/davidcode26/TapeDeck/tree/main/src/work) (prints made in the background, and copies joined).
+What AudioPrints leaves to you: decoding the songs, bringing sound to one channel at 8,000 samples a second, the microphone, and where the prints are kept. In Tape Deck those are [`src/work/slicer`](https://github.com/davidcode26/TapeDeck/tree/main/src/work) (prints made in the background, one file on the card) and [`src/audio/ear_slices`](https://github.com/davidcode26/TapeDeck/tree/main/src/audio) (when to listen and what to do with an answer).
 
 ## What to expect
 
-- **It would rather say nothing than something wrong.** There is no answer before every song had its turn, and none unless one song is clearly ahead.
-- **Nothing has a deadline.** A slow card gets through fewer songs between two blocks of sound; the answer comes later, not wrong.
+- **It would rather say nothing than something wrong.** A song is named only when it has added up to more than any wrong song did, and no rival still stands.
+- **Nothing has a deadline.** A scan stays one of what had been heard when it began; a slow card means a later answer, not a wrong one.
 - **Only at the speed it was recorded.** A record that turns too fast or a sped-up remix isn't recognized.
 - **Remixes, edits and live versions are songs of their own.** Two transfers of one tape count as one recording.
-- **Steady sound can't be told apart.** Rain or a hum fits everywhere.
-- **On the ESP32-S31** its SIMD instructions do the comparing, and only if a check at the start shows that they give what plain C gives. On Apple's chips NEON does it. Everywhere else plain C does.
+- **On the ESP32-S31** its SIMD instructions do the sums, on core 1 only, and only if a check at the start shows that they give what plain C gives. On Apple's systems Accelerate does them if you ask for it. Everywhere else plain C does.
+
+## The older prints are deprecated
+
+Two kinds of print came before slices. Their code is unchanged, they are still compiled and tested, and Tape Deck's ordinary builds still use the first:
+
+| Kind | Headers | What it keeps |
+|---|---|---|
+| Tones | [print.h](include/audioprints/print.h), [tones.h](include/audioprints/tones.h), [rough.h](include/audioprints/rough.h) | 36 tones an octave, 18 bytes every 0.48 s; rough and thin prints pick the songs worth reading whole. [Its diagram](docs/how-it-works.svg) |
+| Strongest tones | [peaks.h](include/audioprints/peaks.h) | up to 8 of 96 tones, 4 times a second |
+
+Every function of theirs is marked as deprecated, so gcc and clang say so wherever one is called. If you mean to go on using them, say so before the first of those headers, or to the compiler with `-DAUDIOPRINTS_OLD_PRINTS`, and nothing is said:
+
+```c
+#define AUDIOPRINTS_OLD_PRINTS
+#include "audioprints/print.h"
+```
+
+[examples/which_song.c](examples/which_song.c) is a small program for WAV files that uses the first kind. There is no such example for slices yet.
 
 ## Test
 
-The tests make up songs of their own, find them again in noise, and run the example. They need a C compiler and Python 3:
+The tests make up songs of their own, find them again in noise, and run the example. They cover slices and both older kinds of print. They need a C compiler and Python 3:
 
 ```bash
 sh test/run.sh

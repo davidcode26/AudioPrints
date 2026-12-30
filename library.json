@@ -9,7 +9,7 @@
   "license": "Apache-2.0",
   "frameworks": "*",
   "platforms": ["espressif32", "native"],
-  "headers": ["audioprints/print.h", "audioprints/tones.h", "audioprints/rough.h"],
+  "headers": ["audioprints/slices.h", "audioprints/print.h", "audioprints/tones.h", "audioprints/rough.h", "audioprints/peaks.h"],
   "examples": [{ "name": "which_song", "base": "examples", "files": ["which_song.c"] }],
   "export": { "exclude": [".git", ".github", ".gitignore", "dist", "docs/*.png", "test", "idf_component.yml"] }
 }

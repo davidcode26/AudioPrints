@@ -1,4 +1,4 @@
-# AudioPrints as an ESP-IDF component. Anywhere else: compile src/*.c with -Iinclude and -lm.
+# AudioPrints as an ESP-IDF component. Anywhere else: compile src/slices.c with -Iinclude and -lm; the other files are the older, deprecated prints.
 idf_component_register(
     SRCS "src/tones.c" "src/print.c" "src/rough.c" "src/peaks.c" "src/slices.c"
     INCLUDE_DIRS "include"
