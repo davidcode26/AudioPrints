@@ -668,53 +668,69 @@ float slices_fit_near(slices_heard_t *h, const uint8_t *records, int first, int 
     return fit(h, records, first, blocks, down(at - around - since, every), down(at + around - since + every - 1, every), SLICES_LEAST, found);
 }
 
-/* ---- a scan: every block of a library by itself, in the order of the places of their slices ---- */
+/* ---- a scan: every block of a library, layer by layer, each with the blocks of its song around it ---- */
 
-#ifndef SPOTS
-#define SPOTS 4096                           /* places of songs that are kept: a power of 2 */
-#endif
-typedef struct { uint32_t song; int32_t at; float sum; uint16_t blocks; bool used; } scan_spot_t;
+#define SCAN_SEC   (RATE / (RATE / SLICES_SCAN_WIDTH))       /* samples of a slice in a second: 20, two signs each */
+#define SCAN_N     (SLICES_SCAN * SCAN_SEC)                  /* samples heard that a scan lays blocks on */
+#define SCAN_PER   (SLICES_BLOCK * SCAN_SEC)
+#define SCAN_REC   (HEAD / 8 + SLICES_BLOCK * SCAN_SEC / 4)  /* bytes of a record: 27 */
+#define SCAN_FIRST 1                                         /* the seconds of a block that are laid on every place: this and the next */
+#define SCAN_HANDS 4
+/* What is held of a track: its two blocks before, the best places of the later one, and the best that was found */
+typedef struct { uint8_t rec[2][SCAN_REC]; int16_t m[SLICES_SCAN_TOPS]; uint16_t block; uint8_t have, told; int32_t best, at; } scan_track_t;
+struct slices_scan_hand {
+    slices_scan_t *sc;
+    uint32_t *wr, *wi;                       /* the place of the block in hand, copied inside the chip */
+    double all, squares; long counted;       /* what a block with its neighbours has at a place it was tried at */
+};
 struct slices_scan {
-    slices_plan_t plan; bool bits;
+    slices_plan_t plan; uint32_t tracks;
     store_t heard;                           /* every place of the last SLICES_SCAN seconds and a little more */
-    int from;                                /* the sample of each place that those seconds begin with */
     long since;                              /* how far the sound had come past their beginning */
     bool part;
-    int hz, n;                               /* the place what was heard is cut at just now; samples of it */
-    const float *re, *im; float *cr, *ci;    /* a copy of it inside the chip: every place of what was heard lies outside */
-    void *wr, *wi, *wm;                      /* their signs: at every place a second of a block may lie, the second heard there in
-                                              * a word, the earliest lowest; of 32 bits when a second fits, else of 64. Of a
-                                              * thinned print only every keep-th sample from that place on. And which of the
-                                              * word's bits were heard at all */
-    int32_t *whole; float *edge;             /* for a block: what its seconds add at every place it may begin, those heard wholly and those cut */
-    float inv[65];
-    scan_spot_t spot[SPOTS], old[SPOTS]; int spots; float floor;
-    double all, squares; long counted;       /* what a block has at a place where it lies wholly within what was heard */
+    int places;
+    uint32_t *wr, *wi;                       /* their signs, place by place: word m holds the second that ends with sample m, the
+                                              * earliest lowest. Outside the chip; a hand copies the place it needs */
+    scan_track_t *track;                     /* outside the chip, too */
+    slices_scan_hand_t hand[SCAN_HANDS]; int hands;
 };
+static uint8_t scan_even[256], scan_odd[256];                /* of a byte of a record: its 4 first signs, its 4 second signs */
 
-slices_scan_t *slices_scan_create(slices_plan_t plan, bool bits)
+static bool scan_hand_make(slices_scan_t *sc, slices_scan_hand_t *h)
 {
-    if (!plan_fits(plan) || plan.every != RATE / SLICES_SCAN_WIDTH) return NULL;
+    h->sc = sc; h->wr = inside(sizeof(uint32_t) * SCAN_N); h->wi = inside(sizeof(uint32_t) * SCAN_N);
+    return h->wr && h->wi;
+}
+slices_scan_t *slices_scan_create(slices_plan_t plan, uint32_t tracks)
+{
+    if (!plan_fits(plan) || plan.every != RATE / SLICES_SCAN_WIDTH || keep_of(plan) != 1 || !tracks) return NULL;
     slices_scan_t *sc = calloc(1, sizeof *sc);
     if (!sc) return NULL;
-    sc->plan = plan; sc->bits = bits;
-    sc->n = SLICES_SCAN * RATE / plan.every;
-    const size_t sec = (size_t)(RATE / plan.every), places = (size_t)sc->n + SLICES_BLOCK * sec;
-    const size_t words = sizeof(uint64_t) * ((size_t)sc->n + sec);
-    sc->wr = inside(words); sc->wi = inside(words); sc->wm = inside(words);
-    sc->whole = inside(sizeof(int32_t) * places); sc->edge = inside(sizeof(float) * places);
-    sc->cr = inside(sizeof(float) * (size_t)sc->n); sc->ci = inside(sizeof(float) * (size_t)sc->n);
-    for (int i = 1; i <= 64; i++) sc->inv[i] = 1.0f / (float)i;
-    if (!sc->wr || !sc->wi || !sc->wm || !sc->cr || !sc->ci || !sc->whole || !sc->edge || !store_make(&sc->heard, plan.every, sc->n)) { slices_scan_destroy(sc); return NULL; }
-    memset(sc->wr, 0, words); memset(sc->wi, 0, words); memset(sc->wm, 0, words);
+    for (int b = 0; b < 256; b++) {
+        scan_even[b] = (uint8_t)((b >> 7 & 1) | (b >> 5 & 1) << 1 | (b >> 3 & 1) << 2 | (b >> 1 & 1) << 3);
+        scan_odd[b] = (uint8_t)((b >> 6 & 1) | (b >> 4 & 1) << 1 | (b >> 2 & 1) << 2 | (b & 1) << 3);
+    }
+    sc->plan = plan; sc->tracks = tracks;
+    if (!store_make(&sc->heard, plan.every, SCAN_N)) { slices_scan_destroy(sc); return NULL; }
+    sc->places = sc->heard.in.bank.chans;
+    sc->wr = outside(sizeof(uint32_t) * SCAN_N * (size_t)sc->places); sc->wi = outside(sizeof(uint32_t) * SCAN_N * (size_t)sc->places);
+    sc->track = outside(sizeof(scan_track_t) * tracks);
+    sc->hands = 1;
+    if (!sc->wr || !sc->wi || !sc->track || !scan_hand_make(sc, &sc->hand[0])) { slices_scan_destroy(sc); return NULL; }
     return sc;
+}
+slices_scan_hand_t *slices_scan_hand(slices_scan_t *sc)
+{
+    if (sc->hands == SCAN_HANDS || !scan_hand_make(sc, &sc->hand[sc->hands])) return NULL;
+    return &sc->hand[sc->hands++];
 }
 void slices_scan_destroy(slices_scan_t *sc)
 {
     if (!sc) return;
-    store_free(&sc->heard); free(sc->wr); free(sc->wi); free(sc->wm); free(sc->cr); free(sc->ci); free(sc->whole); free(sc->edge); free(sc);
+    for (int i = 0; i < SCAN_HANDS; i++) { free(sc->hand[i].wr); free(sc->hand[i].wi); }
+    store_free(&sc->heard); free(sc->wr); free(sc->wi); free(sc->track); free(sc);
 }
-void slices_scan_start(slices_scan_t *sc) { store_start(&sc->heard); sc->part = false; sc->spots = 0; }
+void slices_scan_start(slices_scan_t *sc) { store_start(&sc->heard); sc->part = false; }
 void slices_scan_heard(slices_scan_t *sc, const int16_t *pcm, size_t n)
 {
     store_put(&sc->heard, pcm, n);
@@ -722,205 +738,135 @@ void slices_scan_heard(slices_scan_t *sc, const int16_t *pcm, size_t n)
 }
 bool slices_scan_part(slices_scan_t *sc)
 {
-    if (sc->heard.count < sc->n) return false;
-    sc->from = sc->heard.count - sc->n; sc->since = store_since(&sc->heard, sc->n);
-    sc->part = true; sc->hz = 0; sc->spots = 0; sc->floor = 0;
-    sc->all = sc->squares = 0; sc->counted = 0;
-    memset(sc->spot, 0, sizeof sc->spot);
+    if (sc->heard.count < SCAN_N) return false;
+    const int from = sc->heard.count - SCAN_N;
+    sc->since = store_since(&sc->heard, SCAN_N);
+    for (int c = 0; c < sc->places; c++) {
+        const float *re = sc->heard.r + (size_t)c * (size_t)sc->heard.room + from, *im = sc->heard.i + (size_t)c * (size_t)sc->heard.room + from;
+        uint32_t *wr = sc->wr + (size_t)c * SCAN_N, *wi = sc->wi + (size_t)c * SCAN_N, r = 0, i = 0;
+        for (int m = 0; m < SCAN_N; m++) {
+            r >>= 1; i >>= 1;
+            if (re[m] > 0) r |= 1u << (SCAN_SEC - 1);
+            if (im[m] > 0) i |= 1u << (SCAN_SEC - 1);
+            wr[m] = r; wi[m] = i;
+        }
+    }
+    memset(sc->track, 0, sizeof(scan_track_t) * sc->tracks);
+    for (int i = 0; i < sc->hands; i++) { sc->hand[i].all = sc->hand[i].squares = 0; sc->hand[i].counted = 0; }
+    sc->part = true;
     return true;
 }
-/* A place of a song goes into the table; the same place from another block of the song adds up */
-static void scan_keep(slices_scan_t *sc, uint32_t song, int32_t at, float sum, int blocks)
+/* A second of a block on a second heard, signs on signs: a few XORs and counts of ones */
+static inline int scan_sec(uint32_t wr, uint32_t wi, uint32_t br, uint32_t bi)
 {
-    if (sum <= sc->floor) return;
-    for (int round = 0; round < 2; round++) {
-        uint32_t i = (song * 2654435761u ^ (uint32_t)at * 40503u) & (SPOTS - 1);
-        for (int tried = 0; tried < SPOTS; tried++, i = (i + 1) & (SPOTS - 1)) {
-            scan_spot_t *t = &sc->spot[i];
-            if (t->used && t->song == song && t->at == at) { t->sum += sum; t->blocks = (uint16_t)(t->blocks + blocks); return; }
-            if (!t->used) {
-                if (sc->spots >= SPOTS * 3 / 4) break;
-                *t = (scan_spot_t){ .song = song, .at = at, .sum = sum, .blocks = (uint16_t)blocks, .used = true }; sc->spots++;
-                return;
-            }
-        }
-        /* too many: those below the middle go, and nothing as low comes in again */
-        double mean = 0;
-        for (int k = 0; k < SPOTS; k++) if (sc->spot[k].used) mean += sc->spot[k].sum;
-        sc->floor = (float)(mean / sc->spots);
-        scan_spot_t *old = sc->old;
-        memcpy(old, sc->spot, sizeof sc->old); memset(sc->spot, 0, sizeof sc->spot); sc->spots = 0;
-        for (int k = 0; k < SPOTS; k++) if (old[k].used && old[k].sum > sc->floor) {
-            uint32_t j = (old[k].song * 2654435761u ^ (uint32_t)old[k].at * 40503u) & (SPOTS - 1);
-            while (sc->spot[j].used) j = (j + 1) & (SPOTS - 1);
-            sc->spot[j] = old[k]; sc->spots++;
-        }
-        if (sum <= sc->floor) return;
-    }
+    const int xr = SCAN_SEC - __builtin_popcount(wr ^ br) - __builtin_popcount(wi ^ bi), xi = __builtin_popcount(wr ^ bi) - __builtin_popcount(wi ^ br);
+    return xr * xr + xi * xi;
 }
-#define SCAN_FIRST 10                        /* the seconds of a block that are counted at every place: the second and the fourth */
-#define SCAN_BAR 0.7f                        /* the others only where those do better than at most places, by this much of the spread */
-/* The seconds heard, as words: word q holds the second that ends with sample q, of it every keep-th sample from its first on,
- * and nothing where nothing was heard */
-#define SCAN_WORDS(T) do { \
-    T *wr = sc->wr, *wi = sc->wi, *wm = sc->wm; \
-    for (int q = 0; q < n + sec - 1; q++) { \
-        T r = 0, i = 0, m = 0; \
-        for (int j = 0, at = q - (sec - 1); j < ks; j++, at += keep) if (at >= 0 && at < n) { \
-            m |= (T)1 << j; if (sc->re[at] > 0) r |= (T)1 << j; if (sc->im[at] > 0) i |= (T)1 << j; \
-        } \
-        wr[q] = r; wi[q] = i; wm[q] = m; \
-    } \
-} while (0)
-/* Every second of a block against every second heard: a few XORs and counts of ones each. A second k that lies at word q
- * belongs to the block that begins k seconds before it. */
-#define SCAN_SECONDS(T, ONES, WHICH) do { \
-    const T *wr = sc->wr, *wi = sc->wi, *wm = sc->wm; \
-    for (int k = 0; k < SLICES_BLOCK; k++) { \
-        if (!((WHICH) >> k & 1)) continue; \
-        const T br = (T)ar[k], bi = (T)ai[k]; \
-        int32_t *const a = sc->whole + (SLICES_BLOCK - 1 - k) * sec; \
-        float *const e = sc->edge + (SLICES_BLOCK - 1 - k) * sec; \
-        for (int q = sec - 1; q < n; q++) { \
-            const int xr = ks - ONES(wr[q] ^ br) - ONES(wi[q] ^ bi), xi = ONES(wr[q] ^ bi) - ONES(wi[q] ^ br); \
-            a[q] += xr * xr + xi * xi; \
-        } \
-        /* cut where what was heard begins, and where it ends: only the samples that were heard */ \
-        for (int q = 0; q < n + sec - 1; q = q == sec - 2 ? n : q + 1) { \
-            const T mask = wm[q]; const int len = ONES(mask); \
-            if (!len) continue; \
-            const int xr = len - ONES((wr[q] ^ br) & mask) - ONES((wi[q] ^ bi) & mask), xi = ONES((wr[q] ^ bi) & mask) - ONES((wi[q] ^ br) & mask); \
-            e[q] += (float)(xr * xr + xi * xi) * sc->inv[len]; \
-        } \
-    } \
-} while (0)
-/* The other seconds of a block, at the places where the first ones stood out. Where the block lies wholly within what
- * was heard, no second is cut and nothing has to be asked. */
-#define SCAN_REST(T, ONES, WHICH) do { \
-    const T *wr = sc->wr, *wi = sc->wi, *wm = sc->wm; \
-    T br[SLICES_BLOCK], bi[SLICES_BLOCK]; int back[SLICES_BLOCK], rest = 0; \
-    for (int k = 0; k < SLICES_BLOCK; k++) if ((WHICH) >> k & 1) { br[rest] = (T)ar[k]; bi[rest] = (T)ai[k]; back[rest++] = (SLICES_BLOCK - 1 - k) * sec; } \
-    for (int i = 0; i < places; i++) { \
-        float sum = sc->edge[i]; \
-        if (!(sum > bar)) { sc->edge[i] = -sum - 1; continue; }       /* not finished: kept apart, below everything */ \
-        int32_t whole = 0; \
-        if (i >= per - 1 && i < n) for (int j = 0; j < rest; j++) { \
-            const T r = wr[i - back[j]], g = wi[i - back[j]]; \
-            const int xr = ks - ONES(r ^ br[j]) - ONES(g ^ bi[j]), xi = ONES(r ^ bi[j]) - ONES(g ^ br[j]); \
-            whole += xr * xr + xi * xi; \
-        } else for (int j = 0; j < rest; j++) { \
-            const int q = i - back[j]; \
-            if (q < 0 || q >= n + sec - 1) continue; \
-            const T mask = wm[q]; const int len = ONES(mask); \
-            if (!len) continue; \
-            const int xr = len - ONES((wr[q] ^ br[j]) & mask) - ONES((wi[q] ^ bi[j]) & mask), xi = ONES((wr[q] ^ bi[j]) & mask) - ONES((wi[q] ^ br[j]) & mask); \
-            sum += (float)(xr * xr + xi * xi) * sc->inv[len]; \
-        } \
-        sc->edge[i] = sum + (float)whole * one; \
-    } \
-} while (0)
-void slices_scan_block(slices_scan_t *sc, uint32_t song, int block, const uint8_t *record)
+/* Second k of a record, a word of its first signs and one of its second ones; no dividing, the chip is slow at it */
+static inline void scan_words(const uint8_t *rec, int k, uint32_t *br, uint32_t *bi)
 {
-    const int FIRST = SCAN_FIRST, REST = ((1 << SLICES_BLOCK) - 1) & ~FIRST; float part = 1;
-    const int hz = slices_hz(record), sec = RATE / sc->plan.every, per = SLICES_BLOCK * sec, n = sc->n, places = n + per - 1;
-    const int keep = keep_of(sc->plan), ks = sec / keep;         /* of a second of a block, ks samples are written down */
-    if (!sc->part || !hz) return;
-    if (hz != sc->hz) {                      /* a new place: what was heard there, once for all blocks that follow */
-        const int c = store_place(&sc->heard, hz);
-        if (c < 0) return;
-        memcpy(sc->cr, sc->heard.r + (size_t)c * (size_t)sc->heard.room + sc->from, sizeof(float) * (size_t)n); memcpy(sc->ci, sc->heard.i + (size_t)c * (size_t)sc->heard.room + sc->from, sizeof(float) * (size_t)n);
-        sc->re = sc->cr; sc->im = sc->ci;
-        sc->hz = hz;
-        if (sc->bits) { if (ks <= 32) SCAN_WORDS(uint32_t); else SCAN_WORDS(uint64_t); }
-    }
-    /* the block begins at sample o of what was heard, before it or within it; second by second of the block, as far as it
-     * was heard. Place o is at o + per - 1 of the lists. */
-    if (sc->bits) {
-        uint64_t ar[SLICES_BLOCK] = { 0 }, ai[SLICES_BLOCK] = { 0 };       /* the block's signs, a second of them in a word */
-        for (int k = 0, b = HEAD; k < SLICES_BLOCK; k++) for (int m = 0; m < ks; m++, b += 2) {      /* no dividing: the chip is slow at it */
-            if (record[b >> 3] & (0x80 >> (b & 7))) ar[k] |= (uint64_t)1 << m;
-            if (record[(b + 1) >> 3] & (0x80 >> ((b + 1) & 7))) ai[k] |= (uint64_t)1 << m;
-        }
-        memset(sc->whole, 0, sizeof(int32_t) * (size_t)places); memset(sc->edge, 0, sizeof(float) * (size_t)places);
-        if (ks <= 32) SCAN_SECONDS(uint32_t, __builtin_popcount, FIRST); else SCAN_SECONDS(uint64_t, __builtin_popcountll, FIRST);
-        const float one = sc->inv[ks];
-        for (int i = 0; i < places; i++) sc->edge[i] += (float)sc->whole[i] * one;
-        if (REST) {
-            /* a few seconds were counted everywhere; the rest only where those stand out among the places the block lies
-             * wholly within what was heard */
-            float a1 = 0, a2 = 0; const int cnt = n - per + 1;
-            for (int i = per - 1; i < per - 1 + cnt; i++) { a1 += sc->edge[i]; a2 += sc->edge[i] * sc->edge[i]; }
-            a1 /= (float)cnt; a2 = a2 / (float)cnt - a1 * a1;
-            const float bar = a1 + SCAN_BAR * sqrtf(a2 > 0 ? a2 : 0);
-            part = (float)SLICES_BLOCK / (float)__builtin_popcount((unsigned)FIRST);
-            if (ks <= 32) SCAN_REST(uint32_t, __builtin_popcount, REST); else SCAN_REST(uint64_t, __builtin_popcountll, REST);
-        }
-    } else {
-        int8_t sr[SLICES_BLOCK * RATE / 50], si[SLICES_BLOCK * RATE / 50];
-        for (int m = 0; m < per / keep; m++) {
-            sr[m] = record[(HEAD + 2 * m) >> 3] & (0x80 >> ((HEAD + 2 * m) & 7)) ? 1 : -1;
-            si[m] = record[(HEAD + 2 * m + 1) >> 3] & (0x80 >> ((HEAD + 2 * m + 1) & 7)) ? 1 : -1;
-        }
-        for (int o = -per + 1; o < n; o++) {
-            float sum = 0;
-            for (int s0 = 0; s0 < per; s0 += sec) {
-                const int from = s0 > -o ? s0 : -o, to = s0 + sec < n - o ? s0 + sec : n - o;
-                if (to <= from) continue;
-                float xr = 0, xi = 0, e = 0;
-                for (int m = (from + keep - 1) / keep; m * keep < to; m++) {      /* only the samples that are written down */
-                    const float r = sc->re[m * keep + o], g = sc->im[m * keep + o];
-                    xr += r * sr[m] + g * si[m]; xi += g * sr[m] - r * si[m]; e += r * r + g * g;
-                }
-                if (e > 0) sum += (xr * xr + xi * xi) / e / 2;
-            }
-            sc->edge[o + per - 1] = sum;
-        }
-    }
-    /* its best places are kept; and what a block has where it lies wholly within what was heard is counted */
-    int top[SLICES_SCAN_TOPS]; float worth[SLICES_SCAN_TOPS] = { 0 };
-    for (int t = 0; t < SLICES_SCAN_TOPS; t++) top[t] = n;
-    float all = 0, squares = 0;
-    for (int i = 0; i < places; i++) {
-        float sum = sc->edge[i]; const int o = i - (per - 1);
-        /* what a block has at any place: where it was not finished, as much again for the seconds left out */
-        if (o >= 0 && o + per <= n) { if (sum < 0) { const float f = -(sum + 1); all += f * part; squares += f * f * part * part; } else { all += sum; squares += sum * sum; } }
-        if (sum < 0) continue;
-        if (sum > worth[SLICES_SCAN_TOPS - 1]) for (int t = 0; t < SLICES_SCAN_TOPS; t++) if (sum > worth[t]) {
-            for (int u = SLICES_SCAN_TOPS - 1; u > t; u--) { worth[u] = worth[u - 1]; top[u] = top[u - 1]; }
-            worth[t] = sum; top[t] = o;
-            break;
-        }
-    }
-    sc->all += all; sc->squares += squares; sc->counted += n - per + 1;
-    for (int t = 0; t < SLICES_SCAN_TOPS; t++) if (top[t] < n) scan_keep(sc, song, block * per - top[t], worth[t], 1);
+    const uint8_t *p = rec + HEAD / 8 + k * (SCAN_SEC / 4);
+    uint32_t r = 0, i = 0;
+    for (int j = 0; j < SCAN_SEC / 4; j++) { r |= (uint32_t)scan_even[p[j]] << (4 * j); i |= (uint32_t)scan_odd[p[j]] << (4 * j); }
+    *br = r; *bi = i;
 }
-/* Two scans that heard the same and took different blocks of the library, on two cores for one: what the other kept comes
- * into this one, and the same place of a song adds up as if one scan had taken all the blocks. */
-bool slices_scan_join(slices_scan_t *sc, const slices_scan_t *other)
+typedef struct { const uint32_t *wr, *wi; uint32_t br[SLICES_BLOCK], bi[SLICES_BLOCK]; } scan_block_t;
+static bool scan_open(const slices_scan_t *sc, const uint8_t *rec, scan_block_t *o)
 {
-    if (!sc->part || !other->part || sc->plan.every != other->plan.every || sc->bits != other->bits || sc->since != other->since) return false;
-    for (int k = 0; k < SPOTS; k++) if (other->spot[k].used) scan_keep(sc, other->spot[k].song, other->spot[k].at, other->spot[k].sum, other->spot[k].blocks);
-    sc->all += other->all; sc->squares += other->squares; sc->counted += other->counted;
+    const int hz = slices_hz(rec), c = hz ? store_place(&sc->heard, hz) : -1;
+    if (c < 0) { o->wr = NULL; return false; }
+    o->wr = sc->wr + (size_t)c * SCAN_N; o->wi = sc->wi + (size_t)c * SCAN_N;
+    for (int k = 0; k < SLICES_BLOCK; k++) scan_words(rec, k, &o->br[k], &o->bi[k]);
     return true;
 }
-int slices_scan_best(const slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices_kin_t kin, void *arg)
+/* Every second of block number b that was heard, when sample `first` of the song is the first that was heard */
+static inline int scan_whole(const scan_block_t *o, int b, int first)
 {
-    /* a block that lies anywhere has `mean`, give or take `spread` */
-    const double mean = sc->counted ? sc->all / sc->counted : 0;
-    const double spread = sc->counted > 1 ? sqrt(fmax(0, sc->squares / sc->counted - mean * mean)) : 0;
+    int s = 0;
+    if (!o->wr) return 0;
+    for (int k = 0, m = b * SCAN_PER + SCAN_SEC - 1 - first; k < SLICES_BLOCK; k++, m += SCAN_SEC)
+        if (m >= SCAN_SEC - 1 && m < SCAN_N) s += scan_sec(o->wr[m], o->wi[m], o->br[k], o->bi[k]);
+    return s;
+}
+/* The later block that is held of a track, at its best places, give or take a sample: every second of it, of the block before
+ * and of the block after that was heard. after: NULL where the track ends. */
+static void scan_expand(const slices_scan_t *sc, slices_scan_hand_t *h, scan_track_t *t, const uint8_t *after)
+{
+    scan_block_t own, before, next;
+    bool any = false;
+    for (int i = 0; i < SLICES_SCAN_TOPS; i++) any |= t->m[i] >= 0;
+    if (!any) return;
+    scan_open(sc, t->rec[1], &own);
+    before.wr = next.wr = NULL;
+    if (t->have > 1) scan_open(sc, t->rec[0], &before);
+    if (after) scan_open(sc, after, &next);
+    const int b = t->block;
+    for (int i = 0; i < SLICES_SCAN_TOPS; i++) {
+        if (t->m[i] < 0) continue;
+        const int at = b * SCAN_PER + (SCAN_FIRST + 1) * SCAN_SEC - 1 - t->m[i];
+        for (int first = at - 1; first <= at + 1; first++) {
+            const int s = scan_whole(&own, b, first) + scan_whole(&before, b - 1, first) + scan_whole(&next, b + 1, first);
+            h->all += s; h->squares += (double)s * s; h->counted++;
+            if (s > t->best) { t->best = s; t->at = first; }
+        }
+    }
+}
+void slices_scan_hand_block(slices_scan_hand_t *h, uint32_t song, int block, const uint8_t *record)
+{
+    slices_scan_t *sc = h->sc;
+    if (!sc->part || song >= sc->tracks || block < 0 || block > 0xffff) return;
+    scan_track_t *t = &sc->track[song];
+    if (t->have && block != t->block + 1) {  /* not the next one: what is held has no block after it */
+        if (!t->told) scan_expand(sc, h, t, NULL);
+        t->have = 0;
+    }
+    if (t->have) scan_expand(sc, h, t, record);
+    /* this block: two of its seconds on every place they lie wholly within what was heard; its best places are held until the
+     * block after it comes */
+    int top[SLICES_SCAN_TOPS] = { 0 }; int16_t m3[SLICES_SCAN_TOPS];
+    for (int i = 0; i < SLICES_SCAN_TOPS; i++) m3[i] = -1;
+    const int hz = slices_hz(record), c = hz ? store_place(&sc->heard, hz) : -1;
+    if (c >= 0) {
+        memcpy(h->wr, sc->wr + (size_t)c * SCAN_N, sizeof(uint32_t) * SCAN_N); memcpy(h->wi, sc->wi + (size_t)c * SCAN_N, sizeof(uint32_t) * SCAN_N);
+        const uint32_t *wr = h->wr, *wi = h->wi;
+        uint32_t br0, bi0, br1, bi1;
+        scan_words(record, SCAN_FIRST, &br0, &bi0); scan_words(record, SCAN_FIRST + 1, &br1, &bi1);
+        for (int m = SCAN_SEC - 1; m + SCAN_SEC < SCAN_N; m++) {
+            const int s = scan_sec(wr[m], wi[m], br0, bi0) + scan_sec(wr[m + SCAN_SEC], wi[m + SCAN_SEC], br1, bi1);
+            if (s > top[SLICES_SCAN_TOPS - 1]) for (int i = 0; i < SLICES_SCAN_TOPS; i++) if (s > top[i]) {
+                for (int u = SLICES_SCAN_TOPS - 1; u > i; u--) { top[u] = top[u - 1]; m3[u] = m3[u - 1]; }
+                top[i] = s; m3[i] = (int16_t)m;
+                break;
+            }
+        }
+    }
+    memcpy(t->rec[0], t->rec[1], SCAN_REC); memcpy(t->rec[1], record, SCAN_REC); memcpy(t->m, m3, sizeof m3);
+    t->block = (uint16_t)block; t->told = 0;
+    if (t->have < 2) t->have++;
+}
+void slices_scan_block(slices_scan_t *sc, uint32_t song, int block, const uint8_t *record) { slices_scan_hand_block(&sc->hand[0], song, block, record); }
+int slices_scan_best(slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices_kin_t kin, void *arg)
+{
+    if (!sc->part) return 0;
+    /* the last block of every track has no block after it */
+    for (uint32_t i = 0; i < sc->tracks; i++) if (sc->track[i].have && !sc->track[i].told) { scan_expand(sc, &sc->hand[0], &sc->track[i], NULL); sc->track[i].told = 1; }
+    double all = 0, squares = 0; long counted = 0;
+    for (int i = 0; i < sc->hands; i++) { all += sc->hand[i].all; squares += sc->hand[i].squares; counted += sc->hand[i].counted; }
+    const double mean = counted ? all / counted : 0, spread = counted > 1 ? sqrt(fmax(0, squares / counted - mean * mean)) : 0;
     int n = 0;
-    for (;;) {
-        const scan_spot_t *best = NULL;
-        for (int k = 0; k < SPOTS; k++) {
-            const scan_spot_t *t = &sc->spot[k];
-            if (!t->used || (best && t->sum <= best->sum)) continue;
+    for (; n < SLICES_BEST; n++) {
+        const scan_track_t *best = NULL; uint32_t which = 0;
+        for (uint32_t k = 0; k < sc->tracks; k++) {
+            const scan_track_t *t = &sc->track[k];
+            if (t->best <= 0 || (best && t->best <= best->best)) continue;
             bool taken = false;              /* a song once, and its other lengths and copies not at all */
-            for (int i = 0; i < n && !taken; i++) taken = out[i].song == t->song || (kin && kin(arg, out[i].song, t->song));
-            if (!taken) best = t;
+            for (int i = 0; i < n && !taken; i++) taken = out[i].song == k || (kin && kin(arg, out[i].song, k));
+            if (!taken) { best = t; which = k; }
         }
-        if (!best || n == SLICES_BEST) break;
-        out[n++] = (slices_hit_t){ .song = best->song, .like = best->sum / SLICES_SCAN,
-            .worth = spread > 0 ? (float)((best->sum - best->blocks * mean) / (spread * sqrt(best->blocks))) : 0, .at = (long)best->at * sc->plan.every + sc->since };
+        if (!best) break;
+        /* a second of signs that has nothing to do with what was heard has 2 * SCAN_SEC */
+        out[n] = (slices_hit_t){ .song = which, .like = (float)best->best / (2 * SCAN_SEC * SLICES_SCAN),
+            .worth = spread > 0 ? (float)((best->best - mean) / spread) : 0, .at = (long)best->at * sc->plan.every + sc->since };
     }
     return n;
 }

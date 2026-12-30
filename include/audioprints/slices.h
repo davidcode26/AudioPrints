@@ -115,39 +115,45 @@ typedef bool (*slices_kin_t)(void *arg, uint32_t a, uint32_t b);
 
 /* ---- a scan ----
  *
- * The cheap first look at a whole library, with its 20 Hz prints. It wants the blocks of all songs in one row, in the order of
- * the places of their slices (slices_hz), each with its song and its number in the song: then what was heard at a place is
- * made ready once for all the blocks there. Each block is laid on the last SLICES_SCAN seconds heard by itself, wherever it
- * fits best; a song's blocks that agree about where the song is now add up.
+ * The cheap first look at a whole library, with its 20 Hz prints, signs laid on signs. It wants the library in layers, front to
+ * back: block 0 of every song, then block 1 of every song that has one, and so on, so that the blocks of a song come in
+ * their order and the scan has a song's two blocks before in hand when the next comes. Of every block two seconds are laid
+ * on every place of the last SLICES_SCAN seconds heard, and its best places are kept; when the block after it has come, the
+ * whole block, the one before and the one after are laid on at those places, and a song is as good as its best such place.
+ * No block has to be read twice and nothing has to be sought. A song near its beginning is reached first.
  *
- * bits: what was heard is cut down to its signs, too, and signs are compared with signs, a second of a slice in one word. That is
- * some ten times less work, for a small computer, and finds less: with 80 songs under noise as loud as they are, the right
- * song was the first in 66 of 100 clips instead of 75 (from 300 Hz).
+ * Songs are numbered from 0, below the `tracks` that the scan is made for: it holds 72 bytes of each (in PSRAM on the ESP32,
+ * as every place of what was heard; a block's own place is copied into the chip for the two seconds, 13 us). Songs that came
+ * to the library later can be in a file of their own, in the same layers, and be given after the others or between them.
  *
- *     slices_scan_t *sc = slices_scan_create(plan, false);
+ *     slices_scan_t *sc = slices_scan_create(plan, tracks);
  *     slices_scan_heard(sc, pcm, n);                  // whenever there is sound
  *     if (slices_scan_part(sc)) {
- *         for each block of the row: slices_scan_block(sc, song, block, record);
- *         n = slices_scan_best(sc, hits, NULL, NULL); // the songs to look at closely: slices_fit
+ *         for each layer, for each song in it: slices_scan_block(sc, song, block, record);
+ *         n = slices_scan_best(sc, hits, NULL, NULL); // the songs to look at closely: slices_fit_near
  *     }
+ *
+ * On more than one core: each takes a hand, and whichever is free takes the next few songs of the layer with it. No two may
+ * have the same song at once, and a layer is finished before the next begins.
  */
 #define SLICES_SCAN      10                  /* seconds */
 #define SLICES_SCAN_TOPS 3                   /* places of a block that are kept */
 typedef struct slices_scan slices_scan_t;
-/* plan: the narrow slice. NULL: no memory, or another plan. About 0.4 MB */
-slices_scan_t *slices_scan_create(slices_plan_t plan, bool bits);
+typedef struct slices_scan_hand slices_scan_hand_t;
+/* plan: the narrow slice. NULL: no memory, or another plan. About 0.7 MB and 72 bytes for each track */
+slices_scan_t *slices_scan_create(slices_plan_t plan, uint32_t tracks);
 void   slices_scan_destroy(slices_scan_t *sc);
 void   slices_scan_start(slices_scan_t *sc);
 void   slices_scan_heard(slices_scan_t *sc, const int16_t *pcm, size_t n);
 bool   slices_scan_part(slices_scan_t *sc);                            /* false: fewer than SLICES_SCAN seconds were heard */
 void   slices_scan_block(slices_scan_t *sc, uint32_t song, int block, const uint8_t *record);
-/* The best songs, the best first; how many. like: as slices_fit's, of the blocks that agree; worth: how far above what a block
- * has at any place, in its spreads; at: as slices_fit's */
-/* On two cores: two scans are given the same sound, each takes its blocks of the library, and what the other kept comes into
- * this one, as if it had taken them all. Divide the library between two places, so that each has its places' blocks one after
- * the other, as ever. false: they did not hear the same. */
-bool   slices_scan_join(slices_scan_t *sc, const slices_scan_t *other);
-int    slices_scan_best(const slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices_kin_t kin, void *arg);
+/* Another hand, for another core; they go with the scan. NULL: there are 4 at most, or no memory */
+slices_scan_hand_t *slices_scan_hand(slices_scan_t *sc);
+void   slices_scan_hand_block(slices_scan_hand_t *hand, uint32_t song, int block, const uint8_t *record);
+/* The best songs, the best first; how many. Not while a hand is at work. like: as slices_fit's, of the blocks around its best
+ * place: 1 is what sound that has nothing to do with the song has. worth: how far above what a block with its neighbours has
+ * at any place it was tried at, in their spreads; at: as slices_fit's */
+int    slices_scan_best(slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices_kin_t kin, void *arg);
 
 /* What adds up, for tests and for telling: 0 plain C, 1 Apple's Accelerate, 2 the ESP32-S31's SIMD (on its core 1 only, and only
  * after it has given what plain C gives) */

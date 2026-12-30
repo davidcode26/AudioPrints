@@ -161,63 +161,64 @@ int main(void)
         for (int b = 0; b < nb; b++) CHECK(slices_hz(print + slices_record(plan) * (size_t)b) == 0);
         free(x); free(print);
     }
-    /* a scan: the blocks of six songs in the order of their places, and a noisy clip of one of them; with numbers and with signs */
+    /* a scan: the blocks of six songs in layers, front to back, and a noisy clip of one of them */
     {
-        enum { SONGS = 6, MOST = SONGS * (BLOCKS + 1) };
+        enum { SONGS = 6 };
         slices_plan_t plan, wide;
-        CHECK(slices_plan_make(&plan, 20, 1) && slices_plan_make(&wide, 160, 4) && !slices_scan_create(wide, true) && !slices_scan_create(wide, false));
+        CHECK(slices_plan_make(&plan, 20, 1) && slices_plan_make(&wide, 160, 4) && !slices_scan_create(wide, SONGS) && !slices_scan_create(plan, 0));
         const size_t R = slices_record(plan);
-        struct { int song, block, hz; uint8_t *rec; } row[MOST], swap;
-        int rows = 0;
-        int16_t *all[SONGS];
-        uint8_t *print = malloc(R * (BLOCKS + 2));
-        CHECK(print);
+        int16_t *all[SONGS]; uint8_t *print[SONGS]; int nb[SONGS], layers = 0;
         for (int i = 0; i < SONGS; i++) {
-            all[i] = malloc(sizeof(int16_t) * (size_t)N); CHECK(all[i]); song(500 + (unsigned)i, all[i], N);
-            const int nb = print_of(plan, 0, 0, all[i], N, print, 0);
-            for (int b = 0; b < nb; b++) { row[rows].song = i; row[rows].block = b; row[rows].hz = slices_hz(print + R * (size_t)b); row[rows].rec = malloc(R); CHECK(row[rows].rec); memcpy(row[rows].rec, print + R * (size_t)b, R); rows++; }
+            const int len = N - i * 3 * SLICES_RATE;                     /* of different lengths */
+            all[i] = malloc(sizeof(int16_t) * (size_t)N); print[i] = malloc(R * (BLOCKS + 2)); CHECK(all[i] && print[i]); song(500 + (unsigned)i, all[i], N);
+            nb[i] = print_of(plan, 0, 0, all[i], len, print[i], 0);
+            if (nb[i] > layers) layers = nb[i];
         }
-        for (int i = 1; i < rows; i++) for (int j = i; j > 0 && row[j - 1].hz > row[j].hz; j--) { swap = row[j]; row[j] = row[j - 1]; row[j - 1] = swap; }
-        const long from = 22 * SLICES_RATE + 4321;
         const int heard = SLICES_SCAN * SLICES_RATE + 8 * plan.every;
         int16_t *clip = malloc(sizeof(int16_t) * (size_t)heard);
-        unsigned seed = 3;
         CHECK(clip);
-        for (int i = 0; i < heard; i++) clip[i] = (int16_t)(all[4][from + i] / 2 + (int)(rnd(&seed) % 4001) - 2000);
-        for (int bits = 0; bits < 2; bits++) {
-            slices_scan_t *sc = slices_scan_create(plan, bits);
+        /* in the middle of a song, near its beginning, and at its end */
+        const long FROM[] = { 22 * SLICES_RATE + 4321, 1234, (long)nb[4] * SLICES_BLOCK * SLICES_RATE - heard - 5 * SLICES_RATE - 777 };
+        for (int w = 0; w < 3; w++) {
+            const long from = FROM[w];
+            unsigned seed = 3;
+            for (int i = 0; i < heard; i++) clip[i] = (int16_t)(all[4][from + i] / 2 + (int)(rnd(&seed) % 4001) - 2000);
+            slices_scan_t *sc = slices_scan_create(plan, SONGS);
             slices_hit_t hit[SLICES_BEST];
             CHECK(sc);
             slices_scan_start(sc);
             slices_scan_heard(sc, clip, 5000);
-            CHECK(!slices_scan_part(sc));
+            CHECK(!slices_scan_part(sc) && slices_scan_best(sc, hit, NULL, NULL) == 0);
             slices_scan_heard(sc, clip + 5000, (size_t)heard - 5000);
             CHECK(slices_scan_part(sc));
-            for (int i = 0; i < rows; i++) slices_scan_block(sc, 100 + (uint32_t)row[i].song, row[i].block, row[i].rec);
+            for (int L = 0; L < layers; L++) for (int i = 0; i < SONGS; i++) if (L < nb[i]) slices_scan_block(sc, (uint32_t)i, L, print[i] + R * (size_t)L);
             const int n = slices_scan_best(sc, hit, NULL, NULL);
             CHECK(n == SONGS);
-            printf("a scan with %s: the song is worth %.1f, now at %ld (it is at %ld), the next %.1f\n", bits ? "signs" : "numbers", hit[0].worth, hit[0].at, from + heard, hit[1].worth);
-            CHECK(hit[0].song == 104 && labs(hit[0].at - from - heard) <= 2 * plan.every);
-            CHECK(hit[0].worth > hit[1].worth + (bits ? 1 : 3));          /* signs alone say less, and these made-up songs are thin */
+            printf("a scan: the song is like %.2f, worth %.1f, now at %ld (it is at %ld); the next like %.2f, worth %.1f\n", hit[0].like, hit[0].worth, hit[0].at, from + heard, hit[1].like, hit[1].worth);
+            CHECK(hit[0].song == 4 && labs(hit[0].at - from - heard) <= 2 * plan.every);
+            CHECK(hit[0].like > 1.15f * hit[1].like && hit[0].worth > hit[1].worth + 1);     /* signs alone, and these made-up songs are thin */
             for (int i = 1; i < n; i++) CHECK(hit[i].song != hit[0].song && hit[i].like <= hit[i - 1].like);
-            /* two scans, each with half of the blocks, joined: the same as the one */
-            slices_scan_t *half[2] = { slices_scan_create(plan, bits), slices_scan_create(plan, bits) };
-            slices_hit_t both[SLICES_BEST];
-            CHECK(half[0] && half[1]);
-            slices_scan_start(half[0]); slices_scan_start(half[1]);
-            slices_scan_heard(half[0], clip, (size_t)heard); slices_scan_heard(half[1], clip, 4000);
-            CHECK(slices_scan_part(half[0]) && !slices_scan_join(half[0], half[1]));         /* the other has not heard it all */
-            slices_scan_heard(half[1], clip + 4000, (size_t)heard - 4000);
-            CHECK(slices_scan_part(half[1]));
-            for (int i = 0; i < rows; i++) slices_scan_block(half[i >= rows / 2], 100 + (uint32_t)row[i].song, row[i].block, row[i].rec);
-            CHECK(slices_scan_join(half[0], half[1]) && slices_scan_best(half[0], both, NULL, NULL) == n);
-            for (int i = 0; i < n; i++) CHECK(both[i].song == hit[i].song && both[i].at == hit[i].at && fabsf(both[i].like - hit[i].like) <= 1e-4f * hit[i].like && fabsf(both[i].worth - hit[i].worth) <= 1e-3f * fabsf(hit[i].worth) + 1e-3f);
-            slices_scan_destroy(half[0]); slices_scan_destroy(half[1]);
+            /* asked again: the same */
+            slices_hit_t again[SLICES_BEST];
+            CHECK(slices_scan_best(sc, again, NULL, NULL) == n && !memcmp(again, hit, sizeof hit[0] * (size_t)n));
+            /* with two hands that take turns, and the last song as one that came later, after all the layers: the same */
+            slices_scan_hand_t *other = slices_scan_hand(sc);
+            CHECK(other && slices_scan_hand(sc) && slices_scan_hand(sc) && !slices_scan_hand(sc));
+            CHECK(slices_scan_part(sc));
+            for (int L = 0, turn = 0; L < layers; L++) for (int i = 0; i < SONGS - 1; i++) if (L < nb[i]) {
+                if (turn++ & 1) slices_scan_hand_block(other, (uint32_t)i, L, print[i] + R * (size_t)L); else slices_scan_block(sc, (uint32_t)i, L, print[i] + R * (size_t)L);
+            }
+            for (int L = 0; L < nb[SONGS - 1]; L++) slices_scan_hand_block(other, SONGS - 1, L, print[SONGS - 1] + R * (size_t)L);
+            slices_scan_block(sc, SONGS, 0, print[0]);                   /* no such song: nothing */
+            CHECK(slices_scan_best(sc, again, NULL, NULL) == n);
+            for (int i = 0; i < n; i++) CHECK(again[i].song == hit[i].song && again[i].at == hit[i].at && again[i].like == hit[i].like && fabsf(again[i].worth - hit[i].worth) <= 1e-3f * fabsf(hit[i].worth) + 1e-3f);
+            /* more sound: the scan is of nothing until it is told to take what was heard again */
+            slices_scan_heard(sc, clip, 400);
+            CHECK(slices_scan_best(sc, again, NULL, NULL) == 0);
             slices_scan_destroy(sc);
         }
-        for (int i = 0; i < rows; i++) free(row[i].rec);
-        for (int i = 0; i < SONGS; i++) free(all[i]);
-        free(clip); free(print);
+        for (int i = 0; i < SONGS; i++) { free(all[i]); free(print[i]); }
+        free(clip);
     }
     for (int i = 0; i < 3; i++) free(pcm[i]);
     printf("slices OK\n");
