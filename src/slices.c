@@ -187,15 +187,81 @@ int slices_sums(void)
  *     sum over i of  h[i] x[i] e^(-2 pi j hz (at + i) / RATE)
  */
 typedef struct { float re, im; } cpx_t;
+#ifdef AUDIOPRINTS_ACCELERATE
+/* Apple's spectrum takes no 400, 200 or 1600, but a fifth of each: five of those, of every fifth number, and one step puts them
+ * together, each spectrum turned to its place. NULL in dft: a fifth is no size of Apple's either (50). */
+typedef struct {
+    vDSP_DFT_Setup dft;
+    int n, m;
+    float *g, *y, *w, *o;                    /* every fifth number; the five spectra; the turns; what comes out: real parts, then imaginary */
+} apple_t;
+static void apple_free(apple_t *a) { if (a->dft) vDSP_DFT_DestroySetup(a->dft); free(a->g); free(a->y); free(a->w); free(a->o); memset(a, 0, sizeof *a); }
+static bool apple_make(apple_t *a, int n)
+{
+    memset(a, 0, sizeof *a);
+    if (n % 5) return false;
+    a->n = n; a->m = n / 5;
+    a->dft = vDSP_DFT_zop_CreateSetup(NULL, (vDSP_Length)a->m, vDSP_DFT_FORWARD);
+    if (!a->dft) return false;
+    a->g = malloc(sizeof(float) * 2 * (size_t)a->m); a->y = malloc(sizeof(float) * 2 * (size_t)n);
+    a->w = malloc(sizeof(float) * 8 * (size_t)n); a->o = malloc(sizeof(float) * 2 * (size_t)n);
+    if (!a->g || !a->y || !a->w || !a->o) { apple_free(a); return false; }
+    for (int q = 1; q < 5; q++)
+        for (int c = 0; c < n; c++) {
+            const double x = 2 * M_PI * (double)((long)q * c % n) / n;
+            a->w[(size_t)(q - 1) * 2 * n + c] = (float)cos(x); a->w[(size_t)(q - 1) * 2 * n + n + c] = (float)-sin(x);
+        }
+    return true;
+}
+/* The first `bins` of the spectrum of n numbers, every `apart`-th of re and of im, into a->o and a->o + n */
+static void apple_run(apple_t *a, const float *re, const float *im, int apart, int bins)
+{
+    const int n = a->n, m = a->m;
+    for (int q = 0; q < 5; q++) {
+        for (int j = 0; j < m; j++) { a->g[j] = re[(q + 5 * j) * apart]; a->g[m + j] = im[(q + 5 * j) * apart]; }
+        vDSP_DFT_Execute(a->dft, a->g, a->g + m, a->y + q * m, a->y + n + q * m);
+    }
+    const float *restrict w = a->w;
+    for (int at = 0; at < bins; at += m) {
+        const int len = bins - at < m ? bins - at : m;
+        float *restrict outr = a->o + at, *restrict outi = a->o + n + at;
+        const float *restrict yr = a->y, *restrict yi = a->y + n;
+        const float *restrict w1r = w + at, *restrict w1i = w + n + at, *restrict w2r = w + 2 * n + at, *restrict w2i = w + 3 * n + at;
+        const float *restrict w3r = w + 4 * n + at, *restrict w3i = w + 5 * n + at, *restrict w4r = w + 6 * n + at, *restrict w4i = w + 7 * n + at;
+        for (int k = 0; k < len; k++) {                      /* in this order, as Apple's sum of products did it: the prints stay the same */
+            float sr = yr[k], si = yi[k];
+            sr += yr[m + k] * w1r[k] - yi[m + k] * w1i[k]; si += yr[m + k] * w1i[k] + yi[m + k] * w1r[k];
+            sr += yr[2 * m + k] * w2r[k] - yi[2 * m + k] * w2i[k]; si += yr[2 * m + k] * w2i[k] + yi[2 * m + k] * w2r[k];
+            sr += yr[3 * m + k] * w3r[k] - yi[3 * m + k] * w3i[k]; si += yr[3 * m + k] * w3i[k] + yi[3 * m + k] * w3r[k];
+            sr += yr[4 * m + k] * w4r[k] - yi[4 * m + k] * w4i[k]; si += yr[4 * m + k] * w4i[k] + yi[4 * m + k] * w4r[k];
+            outr[k] = sr; outi[k] = si;
+        }
+    }
+}
+#endif
 typedef struct {
     int every, taps, low, chans;             /* low: the middle of the lowest slice */
     float *hc, *hs;                          /* the low-pass turned to it */
     float *turn;                             /* a turn in RATE steps */
     cpx_t *tw, *in, *out;                    /* a turn in every steps; what is folded, and its spectrum */
     float *f;                                /* the sound as such numbers, for Apple's sums */
+#ifdef AUDIOPRINTS_ACCELERATE
+    /* Where Apple's spectrum does not go (50) the slices that are wanted are few, and each is one sum over all the numbers:
+     * a table times them. */
+    apple_t fast;
+    float *wr, *wi;                          /* the low-pass times the sound; then what is folded, real and imaginary */
+    float *mat, *o;                          /* the table, and what it makes: the real parts of the slices, then the imaginary */
+#endif
 } bank_t;
 
-static void bank_free(bank_t *b) { free(b->hc); free(b->hs); free(b->turn); free(b->tw); free(b->in); free(b->out); free(b->f); memset(b, 0, sizeof *b); }
+static void bank_free(bank_t *b)
+{
+#ifdef AUDIOPRINTS_ACCELERATE
+    apple_free(&b->fast);
+    free(b->wr); free(b->wi); free(b->mat); free(b->o);
+#endif
+    free(b->hc); free(b->hs); free(b->turn); free(b->tw); free(b->in); free(b->out); free(b->f); memset(b, 0, sizeof *b);
+}
 /* The places are the same for everybody: side by side from SLICES_LOW up. False: no memory */
 static bool bank_make(bank_t *b, int every)
 {
@@ -221,6 +287,21 @@ static bool bank_make(bank_t *b, int every)
         b->hc[k] = h * b->turn[ph]; b->hs[k] = h * b->turn[(ph + 3 * RATE / 4) % RATE];      /* the sine: a quarter turn behind */
         ph = (ph + (unsigned)b->low) % RATE;
     }
+#ifdef AUDIOPRINTS_ACCELERATE
+    const int L = every, C = b->chans;
+    b->wr = malloc(sizeof(float) * (size_t)taps); b->wi = malloc(sizeof(float) * (size_t)taps);
+    if (!b->wr || !b->wi) { bank_free(b); return false; }
+    if (!apple_make(&b->fast, L)) {
+        b->mat = malloc(sizeof(float) * 4 * (size_t)C * (size_t)L); b->o = malloc(sizeof(float) * 2 * (size_t)C);
+        if (!b->mat || !b->o) { bank_free(b); return false; }
+        for (int c = 0; c < C; c++)
+            for (int k = 0; k < L; k++) {
+                const cpx_t w = b->tw[(int)((long)c * k % L)];
+                b->mat[(size_t)c * 2 * L + k] = w.re; b->mat[(size_t)c * 2 * L + L + k] = -w.im;
+                b->mat[(size_t)(C + c) * 2 * L + k] = w.im; b->mat[(size_t)(C + c) * 2 * L + L + k] = w.re;
+            }
+    }
+#endif
     return true;
 }
 /* The spectrum of n numbers, every `step`-th of in: n is a product of 2s and 5s (400, 50, 200, 1600).
@@ -263,16 +344,34 @@ static void bank_run(bank_t *b, const int16_t *x, unsigned at, float *re, float 
 {
     const int L = b->every, wide = RATE / L;
 #ifdef AUDIOPRINTS_ACCELERATE
+    const int C = b->chans;
+    const float *o = b->o;
+    int on = C;
     vDSP_vflt16(x, 1, b->f, 1, (vDSP_Length)b->taps);
-#endif
+    /* folded: the low-pass is 8 rows of L and one more. The imaginary part is the other way round; in the table it lies behind the real one */
+    vDSP_vmul(b->f, 1, b->hc, 1, b->wr, 1, (vDSP_Length)b->taps);
+    for (int j = 1; j < 8; j++) vDSP_vadd(b->wr, 1, b->wr + j * L, 1, b->wr, 1, (vDSP_Length)L);
+    b->wr[0] += b->wr[8 * L];
+    vDSP_vmul(b->f, 1, b->hs, 1, b->wi, 1, (vDSP_Length)b->taps);
+    for (int j = 1; j < 8; j++) vDSP_vadd(b->wi, 1, b->wi + j * L, 1, b->wi, 1, (vDSP_Length)L);
+    b->wi[0] += b->wi[8 * L];
+    if (b->mat) {
+        vDSP_vneg(b->wi, 1, b->wr + L, 1, (vDSP_Length)L);
+        vDSP_mmul(b->mat, 1, b->wr, 1, b->o, 1, (vDSP_Length)(2 * C), 1, (vDSP_Length)(2 * L));
+    } else {
+        vDSP_vneg(b->wi, 1, b->wi, 1, (vDSP_Length)L);
+        apple_run(&b->fast, b->wr, b->wi, 1, C);
+        o = b->fast.o; on = L;
+    }
+    for (int c = 0; c < C; c++) {
+        const unsigned ph = (unsigned)((uint64_t)at * (unsigned)(b->low + c * wide) % RATE);
+        const float c0 = b->turn[ph], s0 = b->turn[(ph + 3 * RATE / 4) % RATE];
+        re[c * apart] = c0 * o[c] + s0 * o[on + c]; im[c * apart] = c0 * o[on + c] - s0 * o[c];
+    }
+#else
     for (int r = 0; r < L; r++) {
         float a = 0, s = 0;
-#ifdef AUDIOPRINTS_ACCELERATE
-        const vDSP_Length n = (vDSP_Length)((b->taps - 1 - r) / L + 1);
-        vDSP_dotpr(b->hc + r, L, b->f + r, L, &a, n); vDSP_dotpr(b->hs + r, L, b->f + r, L, &s, n);
-#else
         for (int i = r; i < b->taps; i += L) { a += b->hc[i] * x[i]; s += b->hs[i] * x[i]; }
-#endif
         b->in[r] = (cpx_t){ a, -s };
     }
     spectrum(b->tw, L, b->in, b->out, L, 1);
@@ -281,6 +380,7 @@ static void bank_run(bank_t *b, const int16_t *x, unsigned at, float *re, float 
         const float c0 = b->turn[ph], s0 = b->turn[(ph + 3 * RATE / 4) % RATE];
         re[c * apart] = c0 * b->out[c].re + s0 * b->out[c].im; im[c * apart] = c0 * b->out[c].im - s0 * b->out[c].re;
     }
+#endif
 }
 
 /* Sound as it comes, in pieces of any length: the samples that a slice's next sample still needs are kept here, so nobody has
@@ -330,6 +430,9 @@ struct slices {
     float *loud, *good;                      /* how much sound each place has in the block, and how good it is for a slice */
     cpx_t *tw, *za, *sa, *ya;                /* for trying a place: a turn in `all` steps, its spectrum, that of a second of its bits, and both laid on each other */
     double *sq; float *fits;                 /* its loudness added up, and how it fits itself at every place */
+#ifdef AUDIOPRINTS_ACCELERATE
+    apple_t fast;                            /* dft NULL: those spectra are ours */
+#endif
 };
 
 slices_t *slices_create(slices_plan_t plan, int low, int high)
@@ -351,12 +454,18 @@ slices_t *slices_create(slices_plan_t plan, int low, int high)
     s->sq = inside(sizeof(double) * (size_t)(s->all + 1)); s->fits = inside(sizeof(float) * (size_t)s->all);
     if (!s->re || !s->im || !s->loud || !s->good || !s->tw || !s->za || !s->sa || !s->ya || !s->sq || !s->fits) { slices_destroy(s); return NULL; }
     for (int i = 0; i < s->all; i++) s->tw[i] = (cpx_t){ (float)cos(2 * M_PI * i / s->all), (float)-sin(2 * M_PI * i / s->all) };
+#ifdef AUDIOPRINTS_ACCELERATE
+    apple_make(&s->fast, s->all);
+#endif
     slices_start(s);
     return s;
 }
 void slices_destroy(slices_t *s)
 {
     if (!s) return;
+#ifdef AUDIOPRINTS_ACCELERATE
+    apple_free(&s->fast);
+#endif
     stream_free(&s->in); free(s->re); free(s->im); free(s->loud); free(s->good); free(s->tw); free(s->za); free(s->sa); free(s->ya); free(s->sq); free(s->fits); free(s);
 }
 void slices_start(slices_t *s)
@@ -382,6 +491,19 @@ void slices_start(slices_t *s)
  * The place this chooses stands 10.0 spreads above the wrong places where the loudest place stands 7.9 (20 Hz wide under noise
  * as loud as the music), and no more is gained by trying more than the 16 loudest. A block that is silent everywhere has no
  * slice: its record says 0 Hz. */
+/* The spectrum of N numbers, for trying a place: Apple's where it goes */
+static void whole(slices_t *s, const cpx_t *in, cpx_t *out, int N)
+{
+#ifdef AUDIOPRINTS_ACCELERATE
+    if (s->fast.dft) {
+        apple_run(&s->fast, &in->re, &in->im, 2, N);
+        const DSPSplitComplex o = { s->fast.o, s->fast.o + N };
+        vDSP_ztoc(&o, 1, (DSPComplex *)out, 2, (vDSP_Length)N);
+        return;
+    }
+#endif
+    spectrum(s->tw, N, in, out, N, 1);
+}
 static void block(slices_t *s, uint8_t *out)
 {
     const bank_t *b = &s->in.bank;
@@ -406,15 +528,15 @@ static void block(slices_t *s, uint8_t *out)
         for (int m = 0; m < s->n; m++) { const float g2 = zr[o0 + m] * zr[o0 + m] + zi[o0 + m] * zi[o0 + m]; am += sqrtf(g2); am2 += g2; }
         s->sq[0] = 0;
         for (int m = 0; m < N; m++) { s->ya[m] = (cpx_t){ zr[m], zi[m] }; s->sq[m + 1] = s->sq[m] + (double)zr[m] * zr[m] + (double)zi[m] * zi[m]; }
-        spectrum(s->tw, N, s->ya, s->za, N, 1);
+        whole(s, s->ya, s->za, N);
         for (int o = 0; o <= last; o++) s->fits[o] = 0;
         const double still = 1e-9 * s->sq[N];     /* a second with less sound than this has none: what is left of taking one sum from another */
         for (int s0 = 0; s0 + sec <= s->n; s0 += sec) {
             for (int m = 0; m < N; m++) s->ya[m] = m >= s0 && m < s0 + sec ? (cpx_t){ zr[o0 + m] > 0 ? 1 : -1, zi[o0 + m] > 0 ? 1 : -1 } : (cpx_t){ 0, 0 };
-            spectrum(s->tw, N, s->ya, s->sa, N, 1);
+            whole(s, s->ya, s->sa, N);
             /* the sound's times the bits' mirrored, and mirrored once more for the way back */
             for (int m = 0; m < N; m++) { const cpx_t z = s->za[m], b = s->sa[m]; s->ya[m] = (cpx_t){ z.re * b.re + z.im * b.im, -(z.im * b.re - z.re * b.im) }; }
-            spectrum(s->tw, N, s->ya, s->sa, N, 1);
+            whole(s, s->ya, s->sa, N);
             for (int o = 0; o <= last; o++) {
                 const double e = s->sq[o + s0 + sec] - s->sq[o + s0];
                 const float xr = s->sa[o].re / (float)N, xi = s->sa[o].im / (float)N;
