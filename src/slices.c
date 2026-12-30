@@ -25,7 +25,9 @@
 static int keep_of(slices_plan_t p) { return p.keep ? p.keep : 1; }
 static bool plan_fits(slices_plan_t p)
 {
-    return (p.every == RATE / SLICES_SCAN_WIDTH || p.every == RATE / SLICES_CONFIRM_WIDTH) && RATE / p.every % keep_of(p) == 0;
+    /* the narrow slice is for a scan, where a thinned one is found much less often than its bits are worth: never thinned */
+    if (p.every == RATE / SLICES_SCAN_WIDTH) return keep_of(p) == 1;
+    return p.every == RATE / SLICES_CONFIRM_WIDTH && RATE / p.every % keep_of(p) == 0;
 }
 static int samples(slices_plan_t p) { return SLICES_BLOCK * RATE / p.every / keep_of(p); }          /* of a block's slice that are written down */
 static int span(slices_plan_t p) { return SLICES_BLOCK * RATE / p.every; }                          /* and that it has */
@@ -632,7 +634,7 @@ struct slices_scan {
 
 slices_scan_t *slices_scan_create(slices_plan_t plan, bool bits)
 {
-    if (!plan_fits(plan) || (bits && RATE / plan.every / keep_of(plan) > 64)) return NULL;
+    if (!plan_fits(plan) || plan.every != RATE / SLICES_SCAN_WIDTH) return NULL;
     slices_scan_t *sc = calloc(1, sizeof *sc);
     if (!sc) return NULL;
     sc->plan = plan; sc->bits = bits;

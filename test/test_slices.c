@@ -60,16 +60,17 @@ static int print_of(slices_plan_t plan, int low, int high, const int16_t *pcm, s
 int main(void)
 {
     enum { N = SECS * SLICES_RATE, BLOCKS = SECS / SLICES_BLOCK };
-    static const int WANT[][2] = { { 20, 10 }, { 20, 20 }, { 20, 40 }, { 160, 40 }, { 160, 80 }, { 160, 160 }, { 160, 320 } };
+    static const int WANT[][2] = { { 20, 40 }, { 160, 40 }, { 160, 80 }, { 160, 160 }, { 160, 320 } };
     int16_t *pcm[3];
     for (int i = 0; i < 3; i++) { pcm[i] = malloc(sizeof(int16_t) * (size_t)N); CHECK(pcm[i]); song(700 + (unsigned)i, pcm[i], N); }
 
     /* plans: two widths; never more bits than asked, and more bits never give fewer */
     {
         slices_plan_t p;
-        CHECK(!slices_plan(&p, 40, 40) && !slices_plan(&p, 20, 1) && slices_plan(&p, 20, 1000) && p.keep == 1 && slices_bits(p) <= 44);
-        CHECK(!slices_plan_make(&p, 20, 3) && !slices_plan_make(&p, 20, 0) && !slices_plan_make(&p, 80, 1) && slices_plan_make(&p, 160, 32));
+        CHECK(!slices_plan(&p, 40, 40) && !slices_plan(&p, 20, 43) && slices_plan(&p, 20, 1000) && p.keep == 1 && slices_bits(p) == 44);
+        CHECK(!slices_plan_make(&p, 20, 2) && !slices_plan_make(&p, 160, 3) && !slices_plan_make(&p, 20, 0) && !slices_plan_make(&p, 80, 1) && slices_plan_make(&p, 160, 32));
         p.keep = 3; CHECK(!slices_create(p, 0, 0) && !slices_heard_create(p) && !slices_scan_create(p, true));
+        CHECK(slices_plan(&p, 160, 7) && p.keep == 160 && !slices_plan(&p, 160, 6));
         for (int w = 20; w <= 160; w += 140) for (int bits = 1, before = 0; bits <= 400; bits++) if (slices_plan(&p, w, bits)) {
             CHECK(slices_bits(p) <= bits && slices_bits(p) >= before && SLICES_RATE / p.every == w);
             before = slices_bits(p);
@@ -93,7 +94,7 @@ int main(void)
         }
         /* however the sound is handed over, the print is the same: 5 seconds at a time, or a sample */
         CHECK(print_of(plan, 0, 0, pcm[1], N, again, 5 * SLICES_RATE) == BLOCKS && !memcmp(again, print[1], R * BLOCKS));
-        if (t == 1 || t == 4) CHECK(print_of(plan, 0, 0, pcm[1], N, again, 1) == BLOCKS && !memcmp(again, print[1], R * BLOCKS));
+        if (t == 0 || t == 2) CHECK(print_of(plan, 0, 0, pcm[1], N, again, 1) == BLOCKS && !memcmp(again, print[1], R * BLOCKS));
         /* half the bits: every second sample of the print with all of them */
         if (plan.keep > 1) {
             slices_plan_t full; CHECK(slices_plan_make(&full, wide, plan.keep / 2));
@@ -150,12 +151,11 @@ int main(void)
         for (int b = 0; b < nb; b++) CHECK(slices_hz(print + slices_record(plan) * (size_t)b) == 0);
         free(x); free(print);
     }
-    /* a scan: the blocks of six songs in the order of their places, and a noisy clip of one of them; with numbers and with signs,
-     * of whole prints and of thinned ones */
-    for (int keep = 1; keep <= 2; keep++) {
+    /* a scan: the blocks of six songs in the order of their places, and a noisy clip of one of them; with numbers and with signs */
+    {
         enum { SONGS = 6, MOST = SONGS * (BLOCKS + 1) };
         slices_plan_t plan, wide;
-        CHECK(slices_plan_make(&plan, 20, keep) && slices_plan_make(&wide, 160, 1) && !slices_scan_create(wide, true));
+        CHECK(slices_plan_make(&plan, 20, 1) && slices_plan_make(&wide, 160, 4) && !slices_scan_create(wide, true) && !slices_scan_create(wide, false));
         const size_t R = slices_record(plan);
         struct { int song, block, hz; uint8_t *rec; } row[MOST], swap;
         int rows = 0;
@@ -186,10 +186,9 @@ int main(void)
             for (int i = 0; i < rows; i++) slices_scan_block(sc, 100 + (uint32_t)row[i].song, row[i].block, row[i].rec);
             const int n = slices_scan_best(sc, hit, NULL, NULL);
             CHECK(n == SONGS);
-            printf("a scan of every %d. sample with %s: the song is worth %.1f, now at %ld (it is at %ld), the next %.1f\n", keep, bits ? "signs" : "numbers", hit[0].worth, hit[0].at, from + heard, hit[1].worth);
+            printf("a scan with %s: the song is worth %.1f, now at %ld (it is at %ld), the next %.1f\n", bits ? "signs" : "numbers", hit[0].worth, hit[0].at, from + heard, hit[1].worth);
             CHECK(hit[0].song == 104 && labs(hit[0].at - from - heard) <= 2 * plan.every);
-            /* signs alone say less, and half of them less again: these made-up songs are thin */
-            if (!bits || keep == 1) CHECK(hit[0].worth > hit[1].worth + (bits ? 1 : 3));
+            CHECK(hit[0].worth > hit[1].worth + (bits ? 1 : 3));          /* signs alone say less, and these made-up songs are thin */
             for (int i = 1; i < n; i++) CHECK(hit[i].song != hit[0].song && hit[i].like <= hit[i - 1].like);
             slices_scan_destroy(sc);
         }

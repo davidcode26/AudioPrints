@@ -12,12 +12,15 @@
  * You say the width and how many bits a second you can afford:
  *
  *     slices_plan_t plan;
- *     slices_plan(&plan, SLICES_SCAN_WIDTH, 24);
+ *     slices_plan(&plan, SLICES_CONFIRM_WIDTH, 90);
  *
- * Fewer bits than the whole slice takes (2 for each Hz of its width) are had by thinning: only every keep-th sample of the slice
- * is written down. Whoever listens stores nothing, has every sample, and lays the kept ones on theirs, so nothing is lost but the
- * bits not kept: measured on 2,283 blocks of 239 songs, a slice thinned to 40 bits a second is found as well at 320 Hz as at
- * 20 Hz, and each doubling of the bits raises how far the right place stands above the wrong ones 1.4 to 1.6 times.
+ * A whole slice takes 2 bits for each Hz of its width, and a little for the record: 44 bits a second at 20 Hz, 324 at 160 Hz.
+ * The wide one may have fewer, by thinning: only every keep-th sample of the slice is written down. Whoever listens stores
+ * nothing, has every sample, and lays the kept ones on theirs. Where the place in the song is about known, as after a scan,
+ * little is lost but the bits not kept: each doubling of the bits raises how far the right place stands above the wrong ones 1.4
+ * to 1.6 times (2,283 blocks of 239 songs). The narrow one is never thinned: in a scan every block of a library competes at
+ * every place, and there a thinned slice is found much less often than a narrower whole one of the same bits (of 240 songs at 10
+ * bits a second, 122 against 147), because each sign kept still carries the noise of the whole width.
  *
  * A block is one record, and all records of a plan have the same length, so any block can be read by itself:
  *
@@ -58,10 +61,10 @@
 /* every: samples of sound for one sample of a slice, which is SLICES_RATE / every Hz wide. keep: every keep-th of those is
  * written down. Made by one of the two below. */
 typedef struct { uint16_t every; uint8_t keep; } slices_plan_t;
-/* The plan of that width with the most bits a second that are no more than these. False: no such width, or not even one sample
- * a second fits */
+/* The plan of that width with the most bits a second that are no more than these. False: no such width, or too few bits: the
+ * narrow slice takes 44, the wide one 7 at the least */
 bool   slices_plan(slices_plan_t *plan, int width, int bits_a_second);
-/* Or say keep yourself: it has to divide the width. Halving the bits by doubling keep leaves every second sample of what was
+/* Or say keep yourself: 1 for the narrow slice; for the wide one it has to divide the width. Halving the bits by doubling keep leaves every second sample of what was
  * there, so a print can be thinned later without the song. */
 bool   slices_plan_make(slices_plan_t *plan, int width, int keep);
 int    slices_bits(slices_plan_t plan);      /* bits a second it comes to, rounded up */
@@ -108,8 +111,7 @@ typedef bool (*slices_kin_t)(void *arg, uint32_t a, uint32_t b);
  *
  * bits: what was heard is cut down to its signs, too, and signs are compared with signs, a second of a slice in one word. That is
  * some ten times less work, for a small computer, and finds less: with 80 songs under noise as loud as they are, the right
- * song was the first in 66 of 100 clips instead of 75 (from 300 Hz). A thinned print is scanned as well: of every second heard,
- * the samples it wrote down lie ready as a word.
+ * song was the first in 66 of 100 clips instead of 75 (from 300 Hz).
  *
  *     slices_scan_t *sc = slices_scan_create(plan, false);
  *     slices_scan_heard(sc, pcm, n);                  // whenever there is sound
@@ -121,7 +123,7 @@ typedef bool (*slices_kin_t)(void *arg, uint32_t a, uint32_t b);
 #define SLICES_SCAN      10                  /* seconds */
 #define SLICES_SCAN_TOPS 3                   /* places of a block that are kept */
 typedef struct slices_scan slices_scan_t;
-/* NULL: no memory, or no such plan; with bits, one that writes down more than 64 samples a second. About 0.4 MB */
+/* plan: the narrow slice. NULL: no memory, or another plan. About 0.4 MB */
 slices_scan_t *slices_scan_create(slices_plan_t plan, bool bits);
 void   slices_scan_destroy(slices_scan_t *sc);
 void   slices_scan_start(slices_scan_t *sc);
