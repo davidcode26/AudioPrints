@@ -1014,6 +1014,7 @@ struct slices_find {
     bool scanning;
     find_song_t kept[FIND_KEPT]; int nkept;
     bool on; find_song_t now; int64_t good;  /* the song that is on; and how much sound had come when it fitted last */
+    int64_t fresh; float well;               /* and when its last SLICES_NEW_SECONDS alone did; how it has been fitting, -1: not seen yet */
 };
 slices_find_t *slices_find_create(slices_plan_t plan, slices_plan_t wide, uint32_t tracks)
 {
@@ -1197,7 +1198,15 @@ int slices_find_now(slices_find_t *f, slices_read_t read, slices_read_t wide, vo
          * wander finds something to fit anywhere */
         if (like >= SLICES_GOES_ON) { f->now = s; f->now.shift = s.seen; f->now.like = like; f->good = f->fed; }
         *out = (slices_hit_t){ .song = f->now.song, .like = like > 0 ? like : 0, .at = (long)(f->now.shift + f->fed) };
-        if (like < 0 || f->fed - f->good > (int64_t)SLICES_GONE_SECONDS * RATE) { f->on = false; f->nkept = 0; return SLICES_OFF; }
+        /* Another song has begun: the newest seconds alone, at its place, don't fit any more, while the ten still do for a
+         * while, with the old song in them. Sooner than by the ten only where the song had been heard well: in a loud room
+         * a few seconds fail now and then though it is on. Of 2.5 hours of 60 songs each: let go 8 s after the next one began
+         * (24 s by the ten alone), and no song let go that was on; under noise as loud as the music one every 2.5 hours. */
+        find_use(f, SLICES_NEW_SECONDS, 0);
+        find_song_t n = f->now;
+        if (find_fit(f, &n, read, arg) >= SLICES_GOES_ON) { f->fresh = f->fed; f->well = f->well < 0 ? like : f->well + (like - f->well) / 15; }
+        const bool changed = f->well >= SLICES_WELL && f->fed - f->fresh >= (int64_t)SLICES_CHANGED_SECONDS * RATE;
+        if (like < 0 || changed || f->fed - f->good > (int64_t)SLICES_GONE_SECONDS * RATE) { f->on = false; f->nkept = 0; return SLICES_OFF; }
         return SLICES_ON;
     }
     /* Each song that a scan named, on the sound outside that scan's, stretch by stretch. Songs are let go as it goes on: one
@@ -1251,6 +1260,6 @@ int slices_find_now(slices_find_t *f, slices_read_t read, slices_read_t wide, vo
         if (!find_twins(f, &f->kept[best], &f->kept[i], read, arg)) return SLICES_SEARCHING;
     }
     find_use(f, 0, 0);
-    f->on = true; f->now = f->kept[best]; f->now.shift = f->now.seen; f->good = f->fed; f->nkept = 0; f->scanning = false;
+    f->on = true; f->now = f->kept[best]; f->now.shift = f->now.seen; f->good = f->fresh = f->fed; f->well = -1; f->nkept = 0; f->scanning = false;
     return SLICES_ON;
 }

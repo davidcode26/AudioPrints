@@ -173,7 +173,9 @@ int    slices_scan_best(slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices
  * where the songs are now. Then it is on, and no
  * scan is needed: the last seconds are laid on it near where
  * it should be, and where it is found is where it is looked for next, so clocks that drift apart are followed. It is off when it
- * has ended, or when nothing has fitted for SLICES_GONE_SECONDS.
+ * has ended, or when nothing has fitted for SLICES_GONE_SECONDS. And sooner when another song has begun: when the newest
+ * SLICES_NEW_SECONDS alone haven't fitted for SLICES_CHANGED_SECONDS, if the song had been fitting at SLICES_WELL or more;
+ * one that is hardly heard is given the longer time.
  *
  *     slices_find_t *f = slices_find_create(plan, tracks);
  *     slices_find_heard(f, pcm, n);                           // all sound, always
@@ -191,6 +193,9 @@ int    slices_scan_best(slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices
 #define SLICES_ON_SECONDS   10               /* of sound that are laid on the song that is on */
 #define SLICES_GOES_ON      2.5f             /* it is still that song: another song has that much there once in 100 times */
 #define SLICES_GONE_SECONDS 15
+#define SLICES_NEW_SECONDS  4                /* the newest sound, laid on the song that is on by itself */
+#define SLICES_CHANGED_SECONDS 5             /* so long without those fitting: another song is on */
+#define SLICES_WELL         6.0f             /* a song heard this well, on average, is let go that soon */
 enum { SLICES_SEARCHING, SLICES_ON, SLICES_OFF };
 typedef struct slices_find slices_find_t;
 /* `n` blocks of a song's 20 Hz print from block `first` on; how many there were, 0 past its end */

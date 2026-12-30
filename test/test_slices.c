@@ -286,7 +286,7 @@ int main(void)
                 state = now;
             }
             printf("%sclocks %+d millionths apart: named after %d s, followed for %d s to within %.0f ms; off %d s after it ended, the next song named %d s after it began\n", late ? "the first scan after 25 s, " : !big ? "without the wide print, " : "", drift >= 2 ? 0 : drift * 200, named, first - named, worst / 8, off, again);
-            CHECK(named >= 0 && named <= 25 && (!late || named == late + 1) && worst <= 2 * plan.every && off >= 0 && off <= SLICES_ON_SECONDS + SLICES_GONE_SECONDS + 2 && again >= 0 && state == SLICES_ON);
+            CHECK(named >= 0 && named <= 25 && (!late || named == late + 1) && worst <= 2 * plan.every && off >= 0 && off <= SLICES_NEW_SECONDS + SLICES_CHANGED_SECONDS + 2 && again >= 0 && state == SLICES_ON);
             slices_find_destroy(f);
         }
         /* as the first kind of print has it: a copy in the library; another transfer of the same tape, which nobody said is one;
