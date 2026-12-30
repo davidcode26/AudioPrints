@@ -161,11 +161,17 @@ int    slices_scan_best(slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices
  *
  * All of the above together, for sound that keeps coming. While no song is on: a scan of the library now and then, with the
  * last SLICES_SCAN seconds; the songs it names are kept with their places, and whenever asked, each is laid on again as numbers
- * on the sound that has come since that scan began, in stretches of SLICES_STRETCH seconds: at its place, and up to half a
- * second either side of it. A stretch that is aligned adds, one where the song fits better elsewhere takes away: stretches
- * of the song that is on all lie at one place, to a sample of the slice (50 ms), and a held note or a loop that other songs
- * share lies anywhere. The sound that came before the scan's counts as well, as far back as it is kept and helps the song. A
- * song is named when two stretches or more add up to what no wrong song had. Then it is on, and no scan is needed: the last seconds are laid on it where
+ * on the sound outside that scan's, in stretches of SLICES_STRETCH seconds: at its place, and up to half a second either side
+ * of it. A stretch that is aligned adds, one where the song fits better elsewhere takes away: stretches of the song that is on
+ * all lie at one place, to a sample of the slice (50 ms), and a held note or a loop that other songs share lies anywhere. A
+ * stretch that adds is laid on in the wide print as well, when there is one: other slices, and samples 6 ms apart. The sound
+ * that came before the scan's counts too, as far back as it is kept and helps the song. Songs are let go as the listening
+ * goes on, as the first kind of print's search does it. A song is named when it has added up to what no wrong song had (of
+ * 20,000 that scans named, with the song that was on in the library and without), and no other song still stands halfway
+ * there. Such a one is laid on all the sound that is kept, as the best one is, and let go if it has less than half of what
+ * that one has; one that keeps up holds the answer up, unless the two are one recording: kin says so, or their prints do
+ * where the songs are now. Then it is on, and no
+ * scan is needed: the last seconds are laid on it near where
  * it should be, and where it is found is where it is looked for next, so clocks that drift apart are followed. It is off when it
  * has ended, or when nothing has fitted for SLICES_GONE_SECONDS.
  *
@@ -175,7 +181,7 @@ int    slices_scan_best(slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices
  *         slices_scan_block(slices_find_scan(f), ...);        // the library in its layers; sound may go on coming meanwhile
  *         slices_find_all(f);
  *     }
- *     switch (slices_find_now(f, read, arg, NULL, NULL, &hit)) {      // every second or so
+ *     switch (slices_find_now(f, read, wide, arg, kin, arg, &hit)) {      // every second or so
  *     case SLICES_ON: ...                                     // hit.song at hit.at
  *     case SLICES_OFF: ...                                    // it was on until now
  *     case SLICES_SEARCHING: ...                              // hit: the best so far, if hit.like is above 0
@@ -189,17 +195,18 @@ enum { SLICES_SEARCHING, SLICES_ON, SLICES_OFF };
 typedef struct slices_find slices_find_t;
 /* `n` blocks of a song's 20 Hz print from block `first` on; how many there were, 0 past its end */
 typedef int (*slices_read_t)(void *arg, uint32_t song, int first, int n, uint8_t *out);
-/* plan: the narrow slice. NULL: no memory, or another plan. A scan's memory and 0.9 MB */
-slices_find_t *slices_find_create(slices_plan_t plan, uint32_t tracks);
+/* plan: the narrow slice. NULL: no memory, or another plan. A scan's memory and 0.9 MB, and as much again for a wide print.
+ * What a song must add up to was found with a wide print that keeps every place (slices_plan_make(&wide, 160, 1)). */
+slices_find_t *slices_find_create(slices_plan_t plan, slices_plan_t wide, uint32_t tracks);   /* wide.every 0: no wide print */
 void   slices_find_destroy(slices_find_t *f);
 void   slices_find_start(slices_find_t *f);
 void   slices_find_heard(slices_find_t *f, const int16_t *pcm, size_t n);
 bool   slices_find_part(slices_find_t *f);                 /* false: a song is on, or fewer than SLICES_SCAN seconds were heard */
 slices_scan_t *slices_find_scan(slices_find_t *f);
 void   slices_find_all(slices_find_t *f);                  /* every block was given: the songs the scan names are kept */
-/* hit: like as slices_fit's; worth, while searching: 1 and more is sure, and the song is on; at: as slices_fit's.
- * kin is not asked yet. */
-int    slices_find_now(slices_find_t *f, slices_read_t read, void *arg, slices_kin_t kin, void *kin_arg, slices_hit_t *out);
+/* read gives blocks of the narrow print, wide those of the wide one (NULL: there is none; a song then needs two stretches).
+ * hit: like as slices_fit's; worth, while searching: 1 and more is over the bar; at: as slices_fit's. */
+int    slices_find_now(slices_find_t *f, slices_read_t read, slices_read_t wide, void *arg, slices_kin_t kin, void *kin_arg, slices_hit_t *out);
 
 /* What adds up, for tests and for telling: 0 plain C, 1 Apple's Accelerate, 2 the ESP32-S31's SIMD (on its core 1 only, and only
  * after it has given what plain C gives) */

@@ -57,13 +57,20 @@ static int print_of(slices_plan_t plan, int low, int high, const int16_t *pcm, s
     return blocks;
 }
 
-typedef struct { size_t R; uint8_t *print[8]; int nb[8]; } find_lib_t;
+typedef struct { size_t R; uint8_t *print[8]; int nb[8]; size_t W; uint8_t *big[8]; int kin; } find_lib_t;
 static int find_read(void *arg, uint32_t song, int first, int n, uint8_t *out)
 {
     const find_lib_t *l = arg; int got = 0;
     for (; got < n && first + got < l->nb[song]; got++) memcpy(out + l->R * (size_t)got, l->print[song] + l->R * (size_t)(first + got), l->R);
     return got;
 }
+static int find_wide(void *arg, uint32_t song, int first, int n, uint8_t *out)
+{
+    const find_lib_t *l = arg; int got = 0;
+    for (; got < n && first + got < l->nb[song]; got++) memcpy(out + l->W * (size_t)got, l->big[song] + l->W * (size_t)(first + got), l->W);
+    return got;
+}
+static bool find_kin(void *arg, uint32_t a, uint32_t b) { const find_lib_t *l = arg; return l->kin && ((a == 3 && b == 5) || (a == 5 && b == 3)); }
 int main(void)
 {
     enum { N = SECS * SLICES_RATE, BLOCKS = SECS / SLICES_BLOCK };
@@ -231,21 +238,22 @@ int main(void)
     {
         enum { SONGS = 5 };
         slices_plan_t plan, wide;
-        CHECK(slices_plan_make(&plan, 20, 1) && slices_plan_make(&wide, 160, 4) && !slices_find_create(wide, SONGS));
+        CHECK(slices_plan_make(&plan, 20, 1) && slices_plan_make(&wide, 160, 4) && !slices_find_create(wide, wide, SONGS) && slices_plan_make(&wide, 160, 1));
         const size_t R = slices_record(plan);
-        int16_t *all[SONGS]; find_lib_t lib = { .R = R };
+        const size_t W = slices_record(wide);
+        int16_t *all[SONGS]; find_lib_t lib = { .R = R, .W = W };
         for (int i = 0; i < SONGS; i++) {
-            all[i] = malloc(sizeof(int16_t) * (size_t)N); lib.print[i] = malloc(R * (BLOCKS + 2)); CHECK(all[i] && lib.print[i]); song(700 + (unsigned)i, all[i], N);
-            lib.nb[i] = print_of(plan, 0, 0, all[i], N, lib.print[i], 0);
+            all[i] = malloc(sizeof(int16_t) * (size_t)N); lib.print[i] = malloc(R * (BLOCKS + 2)); lib.big[i] = malloc(W * (BLOCKS + 2)); CHECK(all[i] && lib.print[i] && lib.big[i]); song(700 + (unsigned)i, all[i], N);
+            lib.nb[i] = print_of(plan, 0, 0, all[i], N, lib.print[i], 0); CHECK(print_of(wide, 0, 0, all[i], N, lib.big[i], 0) == lib.nb[i]);
         }
-        for (int drift = -1; drift <= 2; drift++) {                      /* 200 millionths slow, right, fast; and with the first scan late */
-            const int late = drift == 2 ? 24 : 0;
-            const double step = 1 + (drift == 2 ? 0 : drift) * 200e-6;
-            slices_find_t *f = slices_find_create(plan, SONGS);
+        for (int drift = -1; drift <= 3; drift++) {                      /* 200 millionths slow, right, fast; and with the first scan late */
+            const int late = drift == 2 ? 24 : 0; const slices_read_t big = drift == 3 ? NULL : find_wide;    /* and without the wide print */
+            const double step = 1 + (drift >= 2 ? 0 : drift) * 200e-6;
+            slices_find_t *f = slices_find_create(plan, wide, SONGS);
             slices_hit_t hit;
             CHECK(f);
             slices_find_start(f);
-            CHECK(!slices_find_part(f) && slices_find_now(f, find_read, &lib, NULL, NULL, &hit) == SLICES_SEARCHING && hit.like == 0);
+            CHECK(!slices_find_part(f) && slices_find_now(f, find_read, big, &lib, NULL, NULL, &hit) == SLICES_SEARCHING && hit.like == 0);
             unsigned seed = 9;
             int16_t piece[SLICES_RATE];
             int named = -1, off = -1, again = -1, state = SLICES_SEARCHING; double worst = 0;
@@ -264,7 +272,7 @@ int main(void)
                     for (int L = 0; L < BLOCKS + 2; L++) for (int i = 0; i < SONGS; i++) if (L < lib.nb[i]) slices_scan_block(slices_find_scan(f), (uint32_t)i, L, lib.print[i] + R * (size_t)L);
                     slices_find_all(f);
                 }
-                const int now = slices_find_now(f, find_read, &lib, NULL, NULL, &hit);
+                const int now = slices_find_now(f, find_read, big, &lib, NULL, NULL, &hit);
                 if (now == SLICES_ON) {
                     CHECK(hit.song == (sec < first + SLICES_ON_SECONDS + SLICES_GONE_SECONDS && off < 0 ? 3u : 1u));
                     if (hit.song == 3 && named < 0) named = sec + 1;
@@ -277,11 +285,38 @@ int main(void)
                 CHECK(!(named >= 0 && sec < first) || now == SLICES_ON);         /* once named it stays on until it ends */
                 state = now;
             }
-            printf("%sclocks %+d millionths apart: named after %d s, followed for %d s to within %.0f ms; off %d s after it ended, the next song named %d s after it began\n", late ? "the first scan after 25 s, " : "", late ? 0 : drift * 200, named, first - named, worst / 8, off, again);
+            printf("%sclocks %+d millionths apart: named after %d s, followed for %d s to within %.0f ms; off %d s after it ended, the next song named %d s after it began\n", late ? "the first scan after 25 s, " : !big ? "without the wide print, " : "", drift >= 2 ? 0 : drift * 200, named, first - named, worst / 8, off, again);
             CHECK(named >= 0 && named <= 25 && (!late || named == late + 1) && worst <= 2 * plan.every && off >= 0 && off <= SLICES_ON_SECONDS + SLICES_GONE_SECONDS + 2 && again >= 0 && state == SLICES_ON);
             slices_find_destroy(f);
         }
-        for (int i = 0; i < SONGS; i++) { free(all[i]); free(lib.print[i]); }
+        /* as the first kind of print has it: a copy in the library; another transfer of the same tape, which nobody said is one;
+         * a remix, half as much alike, which is let go once both are laid on all that was heard: the song itself is named */
+        int soon = 0;
+        lib.print[5] = malloc(R * (BLOCKS + 2)); lib.big[5] = lib.big[3]; lib.nb[5] = lib.nb[3]; CHECK(lib.print[5]);
+        for (int kind = 0; kind < 4; kind++) {
+            unsigned seed = 31; memcpy(lib.print[5], lib.print[3], R * (size_t)lib.nb[3]);
+            const unsigned odds = kind == 0 ? 0 : kind == 1 ? 26 : 110;
+            for (int b = 0; b < lib.nb[3]; b++) for (size_t i = 2; i < R; i++) if (rnd(&seed) % 256 < odds) lib.print[5][R * (size_t)b + i] = (uint8_t)rnd(&seed);
+            lib.kin = kind == 3;
+            slices_find_t *f = slices_find_create(plan, wide, 6); slices_hit_t hit; int16_t piece[SLICES_RATE]; int named = -1; uint32_t who = 0;
+            CHECK(f); slices_find_start(f);
+            for (int sec = 0; sec < 45 && named < 0; sec++) {
+                for (int i = 0; i < SLICES_RATE; i++) piece[i] = (int16_t)(all[3][4 * SLICES_RATE + 321 + sec * SLICES_RATE + i] / 2 + (int)(rnd(&seed) % 2001) - 1000);
+                slices_find_heard(f, piece, SLICES_RATE);
+                if (sec % 5 == 4 && slices_find_part(f)) {
+                    for (int L = 0; L < BLOCKS + 2; L++) for (int i = 0; i < 6; i++) if (L < lib.nb[i]) slices_scan_block(slices_find_scan(f), (uint32_t)i, L, lib.print[i] + R * (size_t)L);
+                    slices_find_all(f);
+                }
+                if (slices_find_now(f, find_read, find_wide, &lib, find_kin, &lib, &hit) == SLICES_ON) { named = sec + 1; who = hit.song; }
+            }
+            printf("%s: %s", kind == 0 ? "a copy in the library" : kind == 1 ? "another transfer" : kind == 2 ? "a remix" : "a remix that is known to be one", named < 0 ? "undecided\n" : "");
+            if (named >= 0) printf("song %u after %d s\n", (unsigned)who, named);
+            if (!kind) soon = named;
+            CHECK(named == soon && (who == 3 || (kind < 2 && who == 5)));
+            slices_find_destroy(f);
+        }
+        free(lib.print[5]);
+        for (int i = 0; i < SONGS; i++) { free(all[i]); free(lib.print[i]); free(lib.big[i]); }
     }
     for (int i = 0; i < 3; i++) free(pcm[i]);
     printf("slices OK\n");
