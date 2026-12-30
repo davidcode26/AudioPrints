@@ -66,8 +66,45 @@ static void split(slices_plan_t plan, const uint8_t *print, int blocks, uint8_t 
     }
 }
 
+/* The two kinds that are meant to stay: 20 Hz and 160 Hz, thinned to the bits */
+static void thinned(void)
+{
+    enum { TSECS = 40, N = TSECS * SLICES_RATE, THEARD = 10 * SLICES_RATE };
+    static const int WANT[][2] = { { 20, 10 }, { 20, 20 }, { 20, 40 }, { 160, 40 }, { 160, 80 }, { 160, 160 }, { 160, 320 } };
+    int16_t *pcm[3];
+    for (int i = 0; i < 3; i++) { pcm[i] = malloc(sizeof(int16_t) * (size_t)N); CHECK(pcm[i]); song(700 + (unsigned)i, pcm[i], N); }
+    { slices_plan_t p; CHECK(!slices_plan_thin(&p, 40, 40) && !slices_plan_thin(&p, 20, 1) && slices_plan_thin(&p, 20, 1000) && p.keep == 1 && slices_bits(p) <= 44);
+      p.keep = 3; CHECK(!slices_create(p, 0, 0) && !slices_heard_create(p) && !slices_scan_create(p, true)); }     /* 20 a second are no whole number of threes */
+    float before = 0;
+    for (unsigned t = 0; t < sizeof WANT / sizeof WANT[0]; t++) {
+        slices_plan_t plan;
+        CHECK(slices_plan_thin(&plan, WANT[t][0], WANT[t][1] + 6));
+        CHECK(SLICES_RATE / plan.every == WANT[t][0] && 2 * WANT[t][0] / plan.keep == WANT[t][1] && slices_bits(plan) <= WANT[t][1] + 6 && plan.slices == 1);
+        const size_t R = slices_record(plan);
+        uint8_t *print[3]; int blocks[3];
+        for (int i = 0; i < 3; i++) { print[i] = malloc(R * (TSECS / SLICES_BLOCK + 2)); CHECK(print[i]); blocks[i] = print_of(plan, 0, 0, pcm[i], N, print[i]); CHECK(blocks[i] == TSECS / SLICES_BLOCK); }
+        /* song 1 from an odd sample on, so that the kept samples fall between those of what is heard, with noise as loud */
+        const long from = 13 * SLICES_RATE + 1237;
+        int16_t *clip = malloc(sizeof(int16_t) * (THEARD + 8 * 1600)); CHECK(clip);
+        unsigned seed = 99;
+        for (int i = 0; i < THEARD + 8 * 1600; i++) clip[i] = (int16_t)(pcm[1][from + i] / 2 + (int)(rnd(&seed) % 6001) - 3000);
+        slices_heard_t *h = slices_heard_create(plan); CHECK(h);
+        slices_heard_put(h, clip, THEARD + 8 * (size_t)plan.every);
+        float fit[3]; long at = 0;
+        for (int i = 0; i < 3; i++) fit[i] = slices_fit(h, print[i], NULL, blocks[i], i == 1 ? &at : NULL);
+        printf("thinned: %3d Hz, every %2d. sample, %3d bits a second: the song %.1f at %ld (it is at %ld), the others %.1f and %.1f\n", WANT[t][0], plan.keep, slices_bits(plan), fit[1], at, from, fit[0], fit[2]);
+        CHECK(fit[1] > 1.5f * fit[0] && fit[1] > 1.5f * fit[2] && labs(at - from) <= 2 * plan.every);
+        if (t && WANT[t][0] == WANT[t - 1][0]) CHECK(fit[1] > before);            /* more bits, a better fit */
+        before = fit[1];
+        slices_heard_destroy(h); free(clip);
+        for (int i = 0; i < 3; i++) free(print[i]);
+    }
+    for (int i = 0; i < 3; i++) free(pcm[i]);
+}
+
 int main(void)
 {
+    thinned();
     /* a plan never needs more than was asked for, and more bits never give a smaller one */
     int before = 0;
     for (int bits = 1; bits <= 4000; bits++) {

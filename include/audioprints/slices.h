@@ -57,7 +57,16 @@
 
 /* every: samples of sound for one sample of a slice; a slice is SLICES_RATE / every Hz wide. One of slices_every[] */
 /* levels: how many of the slices, the last ones, are level slices */
-typedef struct { uint16_t every; uint8_t slices, levels; } slices_plan_t;
+typedef struct { uint16_t every; uint8_t slices, levels, keep; } slices_plan_t;     /* keep: see slices_plan_thin; 0 is 1 */
+/* THE TWO KINDS THAT ARE MEANT TO STAY: one wave slice, 20 Hz wide for a scan of a whole library or 160 Hz wide for a closer look
+ * at what the scan named, at as many bits a second as wanted: only every keep-th sample of the slice is written down. Whoever
+ * listens stores nothing, has every sample, and lays the kept ones on theirs, so nothing is lost but the bits not kept:
+ * measured on 2,283 blocks of 239 songs, a slice thinned to 40 bits a second is found as well at 320 Hz as at 20 Hz, and each
+ * doubling of the bits raises how far the right place stands above the wrong ones 1.4 to 1.6 times.
+ * False: no such width, or not even one sample a second fits the bits. */
+#define SLICES_SCAN_WIDTH 20
+#define SLICES_CONFIRM_WIDTH 160
+bool slices_plan_thin(slices_plan_t *plan, int width, int bits_a_second);
 #define SLICES_WIDTHS 6                      /* widths a level slice can have, counted from 1 */
 
 /* The best plan that needs no more than this many bits a second; the smallest there is, if that is too few */

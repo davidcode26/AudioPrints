@@ -33,6 +33,7 @@ int slices_width(int w) { return w > 0 && w < SLICES_WIDTHS ? RATE / level_every
 /* A level sample is half a wave sample long. A width can be used if at least 5 of its own samples fit into that, and a whole number */
 static bool width_fits(int every, int w) { return (every / 2) % level_every[w] == 0 && every / 2 / level_every[w] >= 5; }
 
+int slices_bits(slices_plan_t p);
 bool slices_plan_make(slices_plan_t *plan, int every, int slices, int levels)
 {
     if (slices < 1 || slices > SLICES_MOST || levels < 0 || levels > slices) return false;
@@ -43,7 +44,22 @@ bool slices_plan_make(slices_plan_t *plan, int every, int slices, int levels)
     }
     return false;
 }
-static int samples(slices_plan_t p) { return SLICES_BLOCK * RATE / p.every; }          /* of one slice in a block */
+static int keep_of(slices_plan_t p) { return p.keep ? p.keep : 1; }
+static int samples(slices_plan_t p) { return SLICES_BLOCK * RATE / p.every / keep_of(p); }          /* of one slice in a block, that are written down */
+static int span(slices_plan_t p) { return SLICES_BLOCK * RATE / p.every; }                          /* and that it has */
+/* One wave slice 20 or 160 Hz wide, of which every keep-th sample is written down: the widest spacing that a second holds a
+ * whole number of and that stays within the bits. Whoever listens has every sample and lays the kept ones on theirs. */
+bool slices_plan_thin(slices_plan_t *plan, int width, int bits)
+{
+    if (width != SLICES_SCAN_WIDTH && width != SLICES_CONFIRM_WIDTH) return false;
+    for (int keep = 1; keep <= width; keep++) {
+        if (width % keep) continue;
+        slices_plan_t p = { .every = (uint16_t)(RATE / width), .slices = 1, .levels = 0, .keep = (uint8_t)keep };
+        if (slices_bits(p) <= bits) { *plan = p; return true; }
+    }
+    return false;
+}
+static bool keep_fits(slices_plan_t p) { return p.keep <= 1 || (p.slices == 1 && !p.levels && RATE / p.every % p.keep == 0); }
 size_t slices_record(slices_plan_t p) { return (size_t)(HEAD + 2 * samples(p) + 7) / 8; }
 size_t slices_block(slices_plan_t p) { return slices_record(p) * p.slices; }
 int slices_bits(slices_plan_t p) { return (int)((slices_block(p) * 8 + SLICES_BLOCK - 1) / SLICES_BLOCK); }
@@ -367,13 +383,14 @@ struct slices {
 slices_t *slices_create(slices_plan_t plan, int low, int high)
 {
     slices_plan_t ok;
-    if (!slices_plan_make(&ok, plan.every, plan.slices, plan.levels)) return NULL;
+    if (!slices_plan_make(&ok, plan.every, plan.slices, plan.levels) || !keep_fits(plan)) return NULL;
+    ok.keep = plan.keep;
     if (!low && !high) { low = SLICES_LOW; high = SLICES_HIGH; }
     if (low < SLICES_LOW) low = SLICES_LOW;
     if (high > SLICES_HIGH) high = SLICES_HIGH;
     slices_t *s = calloc(1, sizeof *s);
     if (!s) return NULL;
-    s->plan = ok; s->n = samples(ok); s->low = low; s->high = high;
+    s->plan = ok; s->n = span(ok); s->low = low; s->high = high;
     s->need = SLICES_BLOCK * RATE + 8 * ok.every;
     s->pre = AROUND / ok.every * ok.every;
     s->all = room(sizeof(int16_t) * (size_t)(s->need + 2 * s->pre));
@@ -447,7 +464,8 @@ static void record(const slices_t *s, int hz, const float *re, const float *im, 
 {
     head(s, 0, hz, out);
     if (!hz) return;
-    for (int m = 0; m < s->n; m++) { if (re[m] > 0) bit(out, 2 * m); if (im[m] > 0) bit(out, 2 * m + 1); }
+    const int keep = keep_of(s->plan);
+    for (int m = 0; m * keep < s->n; m++) { if (re[m * keep] > 0) bit(out, 2 * m); if (im[m * keep] > 0) bit(out, 2 * m + 1); }
 }
 /* A level slice: whether it gets louder from each stretch to the next */
 static void record_level(const slices_t *s, int width, int hz, const float *lv, uint8_t *out)
@@ -618,7 +636,8 @@ bool slices_end(slices_t *s, uint8_t *out)
  * A level slice (level: its width): how much louder the stretch that begins a whole level sample after half-sample i is than
  * the one that begins at it, n of them: those of even i in qr and those of odd i in qi, each a row of its own for the sums;
  * sum and sum2: their squares up to each. */
-typedef struct { int hz, level, n; int16_t *qr, *qi; double *sum, *sum2; } kept_t;
+typedef struct { int hz, level, n; int16_t *qr, *qi; double *sum, *sum2; int row; } kept_t;      /* row: see thin() */
+static bool thin(kept_t *k, int keep);
 /* v as whole numbers into out, every `step`-th from `from` on; and their squares added up, if wanted */
 static void whole(const float *v, int from, int step, int n, float most, int16_t *out, double *sum)
 {
@@ -642,7 +661,8 @@ struct slices_heard {
 slices_heard_t *slices_heard_create(slices_plan_t plan)
 {
     slices_plan_t ok;
-    if (!slices_plan_make(&ok, plan.every, plan.slices, plan.levels)) return NULL;
+    if (!slices_plan_make(&ok, plan.every, plan.slices, plan.levels) || !keep_fits(plan)) return NULL;
+    ok.keep = plan.keep;
     slices_heard_t *h = calloc(1, sizeof *h);
     if (!h) return NULL;
     h->plan = ok; h->most = SLICES_LONG * RATE + 8 * ok.every;
@@ -707,10 +727,35 @@ static const kept_t *heard(slices_heard_t *h, int hz, int level)
         whole(re, 0, 1, k->n, most, k->qr, NULL); whole(im, 0, 1, k->n, most, k->qi, NULL);
         k->sum[0] = 0;
         for (int m = 0; m < k->n; m++) k->sum[m + 1] = k->sum[m] + (double)k->qr[m] * k->qr[m] + (double)k->qi[m] * k->qi[m];
+        k->row = k->n;
+        if (keep_of(h->plan) > 1 && !thin(k, keep_of(h->plan))) { free(re); free(im); free(k->qr); free(k->qi); free(k->sum); free(k); return NULL; }
     }
     free(re); free(im);
     h->kept[h->nkept++] = k;
     return k;
+}
+
+/* For a print that holds every keep-th sample: what was heard, sorted into keep rows, each every keep-th sample from one of the
+ * first keep on, `row` long, with its squares added up beside it. Whatever sample of the sound a kept sample of the song falls
+ * on, those that follow it lie in one row, side by side, for the sums. */
+static bool thin(kept_t *k, int keep)
+{
+    const int row = (k->n + keep - 1) / keep;
+    int16_t *qr = room(sizeof(int16_t) * (size_t)(keep * row)), *qi = room(sizeof(int16_t) * (size_t)(keep * row));
+    double *sum = malloc(sizeof(double) * (size_t)(keep * (row + 1)));
+    if (!qr || !qi || !sum) { free(qr); free(qi); free(sum); return false; }
+    for (int r = 0; r < keep; r++) {
+        double *s = sum + (size_t)r * (size_t)(row + 1);
+        s[0] = 0;
+        for (int j = 0; j < row; j++) {
+            const int m = r + j * keep;
+            const int16_t a = m < k->n ? k->qr[m] : 0, b = m < k->n ? k->qi[m] : 0;
+            qr[r * row + j] = a; qi[r * row + j] = b; s[j + 1] = s[j] + (double)a * a + (double)b * b;
+        }
+    }
+    free(k->qr); free(k->qi); free(k->sum);
+    k->qr = qr; k->qi = qi; k->sum = sum; k->row = row;
+    return true;
 }
 
 /* slices_fit, and what the places of the song have between them: how many there were, their mean and how far they spread */
@@ -718,7 +763,7 @@ static float fit(slices_heard_t *h, const uint8_t *first, const uint8_t *rest, i
 {
     double all = 0, squares = 0; int counted = 0;
     const slices_plan_t p = h->plan;
-    const int K = rest ? p.slices : 1, per = samples(p), sec = RATE / p.every, total = blocks * per;
+    const int K = rest ? p.slices : 1, per = samples(p), sec = RATE / p.every, total = blocks * span(p), keep = keep_of(p), ks = sec / keep;
     const size_t R = slices_record(p);
     if (!h->n) h->n = (h->have - 8 * p.every) / p.every / sec * sec;        /* whole seconds */
     const int n = h->n;
@@ -742,7 +787,7 @@ static float fit(slices_heard_t *h, const uint8_t *first, const uint8_t *rest, i
         for (int m = 0; m < 2 * per; m++) {
             const int16_t v = r[(HEAD + m) >> 3] & (0x80 >> ((HEAD + m) & 7)) ? 1 : -1;
             if (level) a[m / (2 * sec) * row + m % (2 * sec)] = v;
-            else a[(m & 1 ? rows : 0) + (size_t)(m / 2 / sec * row + m / 2 % sec)] = v;
+            else a[(m & 1 ? rows : 0) + (size_t)(m / 2 / ks * row + m / 2 % ks)] = v;
         }
     }
     for (int l = 0; l + n <= total; l++) {
@@ -755,11 +800,17 @@ static float fit(slices_heard_t *h, const uint8_t *first, const uint8_t *rest, i
                 const kept_t *w = with[k * blocks + q / SLICES_BLOCK];
                 if (!w) { m = end; continue; }
                 if (!w->level) {
-                    const int16_t *ar = a + (size_t)q * (size_t)row + (size_t)(l + m - q * sec), *ai = ar + rows;
-                    const double e = w->sum[end] - w->sum[m];
-                    const double xr = (double)(sums(w->qr + m, ar, end - m) + sums(w->qi + m, ai, end - m));
-                    const double xi = (double)(sums(w->qi + m, ar, end - m) - sums(w->qr + m, ai, end - m));
+                    /* the first sample of this second that the print holds, and how many of them were heard */
+                    const int o = l + m - q * sec, m1 = m + (keep - o % keep) % keep, c = m1 < end ? (end - m1 + keep - 1) / keep : 0;
+                    const int j = m1 / keep;
+                    const int16_t *ar = a + (size_t)q * (size_t)row + (size_t)((l + m1 - q * sec) / keep), *ai = ar + rows;
+                    const int16_t *hr = w->qr + (size_t)(m1 % keep) * (size_t)w->row + j, *hi = w->qi + (size_t)(m1 % keep) * (size_t)w->row + j;
+                    const double *sq = w->sum + (size_t)(m1 % keep) * (size_t)(w->row + 1) + j;
                     m = end;
+                    if (!c) continue;
+                    const double e = sq[c] - sq[0];
+                    const double xr = (double)(sums(hr, ar, c) + sums(hi, ai, c));
+                    const double xi = (double)(sums(hi, ar, c) - sums(hr, ai, c));
                     if (e > 0) { score += (xr * xr + xi * xi) / e / 2; pieces++; }
                     continue;
                 }
@@ -834,7 +885,9 @@ long slices_bytes_an_hour(slices_plan_t plan, int file)
 slices_find_t *slices_find_create(int low, int high, long bytes_an_hour) { return slices_find_create_with(low, high, slices_plan_for(bytes_an_hour)); }
 slices_find_t *slices_find_create_with(int low, int high, slices_plan_t plan)
 {
-    slices_find_t *f = slices_plan_make(&plan, plan.every, plan.slices, plan.levels) ? calloc(1, sizeof *f) : NULL;
+    const uint8_t keep = plan.keep;
+    slices_find_t *f = keep_fits(plan) && slices_plan_make(&plan, plan.every, plan.slices, plan.levels) ? calloc(1, sizeof *f) : NULL;
+    plan.keep = keep;
     if (!f) return NULL;
     f->plan = plan; f->low = low; f->high = high;
     f->most = SLICES_LONG * RATE;
@@ -976,7 +1029,7 @@ struct slices_scan {
 
 slices_scan_t *slices_scan_create(slices_plan_t plan, bool bits)
 {
-    if (plan.slices != 1 || plan.levels || !slices_plan_make(&plan, plan.every, 1, 0) || (bits && RATE / plan.every > 64)) return NULL;
+    if (plan.slices != 1 || plan.levels || plan.keep > 1 || !slices_plan_make(&plan, plan.every, 1, 0) || (bits && RATE / plan.every > 64)) return NULL;
     slices_scan_t *sc = calloc(1, sizeof *sc);
     if (!sc) return NULL;
     sc->plan = plan; sc->bits = bits;
