@@ -6,6 +6,7 @@
  *
  *     cc -std=c11 -O2 -Iinclude src/tones.c src/print.c src/rough.c examples/which_song.c -lm -o which_song
  */
+#define AUDIOPRINTS_OLD_PRINTS                /* an older kind of print (audioprints/old.h): this is it, or uses it knowingly */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

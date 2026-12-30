@@ -1,3 +1,4 @@
+#define AUDIOPRINTS_OLD_PRINTS                /* an older kind of print (audioprints/old.h): this is it, or uses it knowingly */
 #include "audioprints/rough.h"
 
 #include <math.h>

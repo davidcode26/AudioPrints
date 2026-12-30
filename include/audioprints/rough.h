@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "audioprints/print.h"
+#include "audioprints/old.h"
 
 #define ROUGH_STEP   3                                       /* bytes */
 #define ROUGH_LEN(n) ((n) / 2 * ROUGH_STEP)                  /* bytes for a print of n steps */
@@ -18,11 +19,11 @@
 
 typedef struct { uint32_t bits[ROUGH_PHASES][ROUGH_LONG]; int n[ROUGH_PHASES]; } rough_t;      /* what was heard, the newest first */
 
-void  rough_make(const uint8_t *print, int n, uint8_t *out);
+AUDIOPRINTS_OLD void  rough_make(const uint8_t *print, int n, uint8_t *out);
 /* The last n values of a ring of `size`, up to but not including the one at `end` */
-void  rough_heard(rough_t *r, const float (*v)[TONES], uint32_t size, uint32_t end, int n);
+AUDIOPRINTS_OLD void  rough_heard(rough_t *r, const float (*v)[TONES], uint32_t size, uint32_t end, int n);
 /* How well a song of n steps of its print fits at its best place, whenever it began: a song that fits by chance has 5 to 8 */
-float rough_fit(const rough_t *r, const uint8_t *song, int n);
+AUDIOPRINTS_OLD float rough_fit(const rough_t *r, const uint8_t *song, int n);
 
 /* With only the first byte of each of a song's steps (the 4 widest waves), in a row: a third of the memory. What was heard isn't cut down to
  * signs for that. How much each of the 256 bytes says for each step heard is worked out before: a clear tone counts, one that is hardly
@@ -32,5 +33,5 @@ typedef struct {
     float  by[ROUGH_PHASES / 2][ROUGH_LONG + 1];             /* 1 / what so many steps come to by chance */
     int    n[ROUGH_PHASES / 2];
 } rough_thin_t;
-void  rough_thin_heard(rough_thin_t *r, const float (*v)[TONES], uint32_t size, uint32_t end, int n);
-float rough_fit_thin(const rough_thin_t *r, const uint8_t *song, int n);
+AUDIOPRINTS_OLD void  rough_thin_heard(rough_thin_t *r, const float (*v)[TONES], uint32_t size, uint32_t end, int n);
+AUDIOPRINTS_OLD float rough_fit_thin(const rough_thin_t *r, const uint8_t *song, int n);

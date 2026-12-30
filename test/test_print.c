@@ -1,4 +1,5 @@
 /* Songs of made-up tones: prints, and finding them again in noise, from the middle, at other sample rates and in small pieces */
+#define AUDIOPRINTS_OLD_PRINTS                /* an older kind of print (audioprints/old.h): this is it, or uses it knowingly */
 #include "audioprints/print.h"
 
 #include <assert.h>

@@ -26,6 +26,7 @@
 #include <stdint.h>
 
 #include "audioprints/tones.h"
+#include "audioprints/old.h"
 
 #define PRINT_STEP  18                                       /* bytes */
 #define PRINT_FIRST 10                                       /* steps heard before the first part: 4.8 s */
@@ -39,7 +40,7 @@
 #define PRINT_SURE  0.29f                                    /* tried with 1,085 songs in eight kinds of rooms */
 #define PRINT_TWINS 0.8f                                     /* so alike, and they are one recording. Its remixes had less */
 
-void print_pack(const float v[TONES], uint8_t out[PRINT_STEP]);
+AUDIOPRINTS_OLD void print_pack(const float v[TONES], uint8_t out[PRINT_STEP]);
 
 /* like: 1 is the same sound. at: the step of the song at which the listening began; may lie before the song. from: the step heard from
  * which on it is this song (print_find_old) */
@@ -50,34 +51,34 @@ typedef int  (*print_read_t)(void *arg, uint32_t song, int step, int n, uint8_t 
 /* The same recording in another length, or a copy: not a rival. NULL: there are none */
 typedef bool (*print_kin_t)(void *arg, uint32_t a, uint32_t b);
 
-print_find_t *print_find_create(void);                       /* about 30 KB, and 90 KB that may be slower memory */
-void print_find_destroy(print_find_t *f);
-void print_find_start(print_find_t *f);
+AUDIOPRINTS_OLD print_find_t *print_find_create(void);                       /* about 30 KB, and 90 KB that may be slower memory */
+AUDIOPRINTS_OLD void print_find_destroy(print_find_t *f);
+AUDIOPRINTS_OLD void print_find_start(print_find_t *f);
 /* Right after that, when what is given to it first was heard before: nobody knows when the song that is on now began. The search begins with
  * what comes after so many steps and goes both ways: on with what is heard, and for each good song back as far as it fits */
-void print_find_old(print_find_t *f, int steps);
-void print_find_heard(print_find_t *f, const float v[TONES]); /* every value tones gives; those after PRINT_LONG are ignored */
-int  print_find_steps(const print_find_t *f);
+AUDIOPRINTS_OLD void print_find_old(print_find_t *f, int steps);
+AUDIOPRINTS_OLD void print_find_heard(print_find_t *f, const float v[TONES]); /* every value tones gives; those after PRINT_LONG are ignored */
+AUDIOPRINTS_OLD int  print_find_steps(const print_find_t *f);
 /* Brings the places kept so far up to what was heard, and lets go of the worst. The songs that follow are compared with just as
  * much. False if it is too early for that. */
-bool print_find_part(print_find_t *f, print_read_t read, void *arg);
+AUDIOPRINTS_OLD bool print_find_part(print_find_t *f, print_read_t read, void *arg);
 /* A print, in as many pieces as it is read in: whole steps, but any number of them */
-void print_find_song(print_find_t *f, uint32_t song);
-void print_find_look(print_find_t *f, const uint8_t *steps, size_t n);
-void print_find_all(print_find_t *f);                        /* every song was compared */
+AUDIOPRINTS_OLD void print_find_song(print_find_t *f, uint32_t song);
+AUDIOPRINTS_OLD void print_find_look(print_find_t *f, const uint8_t *steps, size_t n);
+AUDIOPRINTS_OLD void print_find_all(print_find_t *f);                        /* every song was compared */
 /* The best songs so far, most like it first; returns how many. sure: how far the first is ahead */
-int  print_find_best(print_find_t *f, print_hit_t out[PRINT_BEST], float *sure, print_kin_t kin, void *arg);
+AUDIOPRINTS_OLD int  print_find_best(print_find_t *f, print_hit_t out[PRINT_BEST], float *sure, print_kin_t kin, void *arg);
 /* What a hit of print_find_best says by itself: above 0, it fits better than the best of many unrelated songs usually does. That of the same song at the
  * same place in searches one after the other may be added up: unrelated ones hardly ever come back there */
-float print_find_worth(const print_find_t *f, const print_hit_t *h);
+AUDIOPRINTS_OLD float print_find_worth(const print_find_t *f, const print_hit_t *h);
 /* read: also tells apart songs that are nearly the same recording; NULL: then there is no answer */
-bool print_find_answer(print_find_t *f, print_hit_t *out, print_read_t read, print_kin_t kin, void *arg);
+AUDIOPRINTS_OLD bool print_find_answer(print_find_t *f, print_hit_t *out, print_read_t read, print_kin_t kin, void *arg);
 
 /* A song has its refrain more than once, and until it goes on differently nobody can tell which one is on. All places where what was
  * heard fits about as well as at the best one, which comes first; the others at least 2 steps apart. its: the song's print. Returns how many */
 #define PRINT_PLACES 8
 #define PRINT_ABOUT  0.7f
-int  print_find_places(const print_find_t *f, const print_hit_t *best, const uint8_t *its, int steps, int at[PRINT_PLACES]);
+AUDIOPRINTS_OLD int  print_find_places(const print_find_t *f, const print_hit_t *best, const uint8_t *its, int steps, int at[PRINT_PLACES]);
 
 /* The song that was found, from there on: sound is contiguous, so each step heard only has to be like the next step of the song, and
  * no place is looked for any more. */
@@ -87,27 +88,27 @@ typedef struct {
     int   n;
 } print_go_t;
 /* f: that found it; its: the song's print; at: the place, of print_find_places */
-void  print_go_start(print_go_t *g, const print_find_t *f, const uint8_t *its, int steps, int at);
+AUDIOPRINTS_OLD void  print_go_start(print_go_t *g, const print_find_t *f, const uint8_t *its, int steps, int at);
 /* A value, and the step of the song it belongs to; t: values since the song began. Returns how like the last 6 s or so were:
  * PRINT_GOES_ON and more if it is still that song. Another song has that much in 1 to 3 of 1,000 moments. PRINT_IS_BACK: it is on again, after a
  * minute at most in which nothing fitted. Another song has that much in 1 of 10,000 moments */
 #define PRINT_GOES_ON 0.25f
 #define PRINT_IS_BACK 0.35f
-float print_go(print_go_t *g, const float v[TONES], const uint8_t step[PRINT_STEP], uint32_t t);
+AUDIOPRINTS_OLD float print_go(print_go_t *g, const float v[TONES], const uint8_t step[PRINT_STEP], uint32_t t);
 
 /* Whether two whole songs are the same recording: which share of both, in pieces of 9.6 s, fits at one common shift of up to
  * 11 s. A copy has 0.9 and more, the instrumental of a song about 0.45, a remix or a live version next to nothing. The lengths have
  * to be about equal: an edit fits only in part. 0 if they fit nearly as well at quite another shift, as rain or a hum does: then
  * nobody can tell. Needs memory: 240 bytes a step. -1: there is none. */
 #define PRINT_SAME  0.8f
-float print_same(const uint8_t *a, int na, const uint8_t *b, int nb);
+AUDIOPRINTS_OLD float print_same(const uint8_t *a, int na, const uint8_t *b, int nb);
 /* What most songs can be told apart by without reading their prints: how much there is of each tone in all of it. Copies are
  * PRINT_ALIKE and more, 2 of 1,000 other pairs of about one length are too. */
 #define PRINT_ALIKE 0.95f
-void  print_whole(const uint8_t *steps, int n, uint8_t out[PRINT_STEP]);
-float print_alike(const uint8_t a[PRINT_STEP], const uint8_t b[PRINT_STEP]);
+AUDIOPRINTS_OLD void  print_whole(const uint8_t *steps, int n, uint8_t out[PRINT_STEP]);
+AUDIOPRINTS_OLD float print_alike(const uint8_t a[PRINT_STEP], const uint8_t b[PRINT_STEP]);
 
 /* for the tests and the check at the start: the same sum in both ways. n: vectors of 16 bytes; both begin at a multiple of 16
  * and 16 more bytes can be read behind them. */
-int32_t print_sum_plain(const int8_t *a, const int8_t *b, int n);
-int32_t print_sum(const int8_t *a, const int8_t *b, int n);
+AUDIOPRINTS_OLD int32_t print_sum_plain(const int8_t *a, const int8_t *b, int n);
+AUDIOPRINTS_OLD int32_t print_sum(const int8_t *a, const int8_t *b, int n);

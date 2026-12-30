@@ -1,4 +1,5 @@
 /* The second kind of print: sets of tones survive packing, and a made-up song is found again, at the right place, under noise louder than it. */
+#define AUDIOPRINTS_OLD_PRINTS                /* an older kind of print (audioprints/old.h): this is it, or uses it knowingly */
 #include "audioprints/peaks.h"
 
 #include <math.h>
