@@ -59,20 +59,24 @@ static void *room(size_t bytes)
 {
     bytes = (bytes + 32 + 15) & ~(size_t)15;
 #ifdef ESP_PLATFORM
-    /* little pieces in the chip, where memory is faster; big ones outside it */
-    void *p = heap_caps_aligned_alloc(16, bytes, (bytes > 32768 ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL) | MALLOC_CAP_8BIT);
+    /* outside the chip (PSRAM), as all of this: see inside() */
+    void *p = heap_caps_aligned_alloc(16, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     return p ? p : heap_caps_aligned_alloc(16, bytes, MALLOC_CAP_8BIT);
 #else
     return aligned_alloc(16, bytes);
 #endif
 }
 
-/* On the chip, which memory: what the sums go over, again and again, lies inside it, where memory is fast; what is only
- * kept and read once in a while, every place of what was heard above all, lies outside it (PSRAM). Elsewhere both are malloc. */
+/* On the chip, which memory: what the sums go over, again and again, lies inside it where there is plenty; what is only
+ * kept and read once in a while, every place of what was heard above all, lies outside it (PSRAM). Elsewhere both are malloc.
+ * Plenty: 96 KB stay free. The memory inside is what the radio, the sound's drivers and every small block need and can't
+ * have from elsewhere, and a block outside that fits the chip's cache is read as fast (measured on an ESP32-S31). */
 static void *inside(size_t bytes)
 {
 #ifdef ESP_PLATFORM
-    void *p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    /* Not "where there is plenty" any more: a song that began to be listened to while nothing played took 54 KB of the 139 that
+     * were free, and the sound output, which begins a moment later and can have its 35 KB nowhere else, was left with next to nothing. */
+    void *p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (p) return p;
 #endif
     return malloc(bytes);
@@ -163,6 +167,8 @@ static int64_t sums(const int16_t *a, const int16_t *b, int n)
     if (!((uintptr_t)b & 15)) return sum16(b, a, n);
     return sum16_plain(a, b, n);
 }
+int64_t slices_dot(const int16_t *a, const int16_t *b, int n) { return sum16(a, b, n); }
+void *slices_room(size_t bytes) { return room(bytes); }
 int slices_sums(void)
 {
 #if defined(ESP_PLATFORM) && SOC_CPU_HAS_PIE
@@ -428,11 +434,9 @@ struct slices {
     float *re, *im;                          /* every place, `all` samples each */
     long fed, made;                          /* samples of sound taken, and that the blocks made so far hold */
     float *loud, *good;                      /* how much sound each place has in the block, and how good it is for a slice */
-    cpx_t *tw, *za, *sa, *ya;                /* for trying a place: a turn in `all` steps, its spectrum, that of a second of its bits, and both laid on each other */
-    double *sq; float *fits;                 /* its loudness added up, and how it fits itself at every place */
-#ifdef AUDIOPRINTS_ACCELERATE
-    apple_t fast;                            /* dft NULL: those spectra are ours */
-#endif
+    cpx_t *tw, *ya;                          /* for trying a place: a turn in `all` steps, and the place as it was heard */
+    cpx_t *pz;                               /* its spectra two seconds at a time, and room for three more as long */
+    float *ef, *fits;                        /* the sound of each stretch of a second, and how the place fits itself at every place */
 };
 
 slices_t *slices_create(slices_plan_t plan, int low, int high)
@@ -450,23 +454,18 @@ slices_t *slices_create(slices_plan_t plan, int low, int high)
     if (s->last < s->first) { slices_destroy(s); return NULL; }
     const size_t places = (size_t)s->in.bank.chans;
     s->re = outside(sizeof(float) * places * (size_t)s->all); s->im = outside(sizeof(float) * places * (size_t)s->all);
-    s->loud = inside(sizeof(float) * places); s->good = inside(sizeof(float) * places); s->tw = inside(sizeof(cpx_t) * (size_t)s->all); s->za = inside(sizeof(cpx_t) * (size_t)s->all); s->sa = inside(sizeof(cpx_t) * (size_t)s->all); s->ya = inside(sizeof(cpx_t) * (size_t)s->all);
-    s->sq = inside(sizeof(double) * (size_t)(s->all + 1)); s->fits = inside(sizeof(float) * (size_t)s->all);
-    if (!s->re || !s->im || !s->loud || !s->good || !s->tw || !s->za || !s->sa || !s->ya || !s->sq || !s->fits) { slices_destroy(s); return NULL; }
+    const size_t sec = (size_t)(RATE / plan.every), two = 2 * sec;
+    s->loud = inside(sizeof(float) * places); s->good = inside(sizeof(float) * places); s->tw = inside(sizeof(cpx_t) * (size_t)s->all); s->ya = inside(sizeof(cpx_t) * (size_t)s->all);
+    s->pz = inside(sizeof(cpx_t) * ((size_t)s->all / sec + 2) * two); s->ef = inside(sizeof(float) * (size_t)(2 * s->all + 2)); s->fits = inside(sizeof(float) * (size_t)s->all);
+    if (!s->re || !s->im || !s->loud || !s->good || !s->tw || !s->ya || !s->pz || !s->ef || !s->fits) { slices_destroy(s); return NULL; }
     for (int i = 0; i < s->all; i++) s->tw[i] = (cpx_t){ (float)cos(2 * M_PI * i / s->all), (float)-sin(2 * M_PI * i / s->all) };
-#ifdef AUDIOPRINTS_ACCELERATE
-    apple_make(&s->fast, s->all);
-#endif
     slices_start(s);
     return s;
 }
 void slices_destroy(slices_t *s)
 {
     if (!s) return;
-#ifdef AUDIOPRINTS_ACCELERATE
-    apple_free(&s->fast);
-#endif
-    stream_free(&s->in); free(s->re); free(s->im); free(s->loud); free(s->good); free(s->tw); free(s->za); free(s->sa); free(s->ya); free(s->sq); free(s->fits); free(s);
+    stream_free(&s->in); free(s->re); free(s->im); free(s->loud); free(s->good); free(s->tw); free(s->ya); free(s->pz); free(s->ef); free(s->fits); free(s);
 }
 void slices_start(slices_t *s)
 {
@@ -491,19 +490,6 @@ void slices_start(slices_t *s)
  * The place this chooses stands 10.0 spreads above the wrong places where the loudest place stands 7.9 (20 Hz wide under noise
  * as loud as the music), and no more is gained by trying more than the 16 loudest. A block that is silent everywhere has no
  * slice: its record says 0 Hz. */
-/* The spectrum of N numbers, for trying a place: Apple's where it goes */
-static void whole(slices_t *s, const cpx_t *in, cpx_t *out, int N)
-{
-#ifdef AUDIOPRINTS_ACCELERATE
-    if (s->fast.dft) {
-        apple_run(&s->fast, &in->re, &in->im, 2, N);
-        const DSPSplitComplex o = { s->fast.o, s->fast.o + N };
-        vDSP_ztoc(&o, 1, (DSPComplex *)out, 2, (vDSP_Length)N);
-        return;
-    }
-#endif
-    spectrum(s->tw, N, in, out, N, 1);
-}
 static void block(slices_t *s, uint8_t *out)
 {
     const bank_t *b = &s->in.bank;
@@ -520,27 +506,46 @@ static void block(slices_t *s, uint8_t *out)
         for (int i = 0; i < b->chans; i++) if (good[i] == -1 && loud[i] > 0 && (c < 0 || loud[i] > loud[c])) c = i;
         if (c < 0) break;
         const float *zr = s->re + (size_t)c * (size_t)s->all, *zi = s->im + (size_t)c * (size_t)s->all;
-        /* Its bits, second by second, laid on it at every place of the 10 seconds at once: the spectrum of the one times that
-         * of the other, turned back, is what the bits and the sound have together at each place. Place by place, sample by
-         * sample, it took five times as long for the wide slice. */
-        const int N = s->all, last = N - s->n;
-        float am = 0, am2 = 0;                 /* no doubles here: the chip has to work them out by hand */
+        /* Its bits, second by second, laid on it at every place of the 10 seconds: the spectrum of the one times that of the
+         * other, turned back, is what the bits and the sound have together at each place. Place by place, sample by sample,
+         * it took five times as long for the wide slice, and twice as long with the S31's SIMD on whole numbers.
+         *
+         * A second's bits are `sec` long, so laid on two seconds of the sound they give the fit at the first second's places
+         * and one more, with nothing coming round. So the spectra are two seconds long: the sound's, each beginning a second
+         * after the last (9, which all five seconds of bits share), and for each second of bits its own and five ways back.
+         * 39 spectra of two seconds do what 11 of all ten seconds did, in two thirds of the time on the S31. */
+        const int N = s->all, last = N - s->n, M = 2 * sec, pieces = N / sec - 1;
+        float am = 0, am2 = 0, whole_sound = 0;
         for (int m = 0; m < s->n; m++) { const float g2 = zr[o0 + m] * zr[o0 + m] + zi[o0 + m] * zi[o0 + m]; am += sqrtf(g2); am2 += g2; }
-        s->sq[0] = 0;
-        for (int m = 0; m < N; m++) { s->ya[m] = (cpx_t){ zr[m], zi[m] }; s->sq[m + 1] = s->sq[m] + (double)zr[m] * zr[m] + (double)zi[m] * zi[m]; }
-        whole(s, s->ya, s->za, N);
+        /* How much sound each stretch of a second holds (ef), without doubles, which the chip works out by hand and which took
+         * a third of all this: the sums run within one second each (pre), and a stretch is the rest of its second and the
+         * start of the next. */
+        float *pre = s->ef + N + 1, run = 0;
+        for (int m = 0; m < N; m++) {
+            if (m % sec == 0) { whole_sound += run; run = 0; }
+            pre[m] = run; run += zr[m] * zr[m] + zi[m] * zi[m];
+            s->ya[m] = (cpx_t){ zr[m], zi[m] };
+            if (m % sec == sec - 1) s->ef[m - (sec - 1)] = run;                  /* a whole second, for now */
+        }
+        whole_sound += run;
+        for (int j = 0; j + sec <= N; j++) if (j % sec) { const int c0 = j - j % sec; s->ef[j] = (s->ef[c0] - pre[j]) + pre[j + sec]; }
+        const float still = 1e-9f * whole_sound;   /* a second with less sound than this has none */
         for (int o = 0; o <= last; o++) s->fits[o] = 0;
-        const double still = 1e-9 * s->sq[N];     /* a second with less sound than this has none: what is left of taking one sum from another */
-        for (int s0 = 0; s0 + sec <= s->n; s0 += sec) {
-            for (int m = 0; m < N; m++) s->ya[m] = m >= s0 && m < s0 + sec ? (cpx_t){ zr[o0 + m] > 0 ? 1 : -1, zi[o0 + m] > 0 ? 1 : -1 } : (cpx_t){ 0, 0 };
-            whole(s, s->ya, s->sa, N);
-            /* the sound's times the bits' mirrored, and mirrored once more for the way back */
-            for (int m = 0; m < N; m++) { const cpx_t z = s->za[m], b = s->sa[m]; s->ya[m] = (cpx_t){ z.re * b.re + z.im * b.im, -(z.im * b.re - z.re * b.im) }; }
-            whole(s, s->ya, s->sa, N);
-            for (int o = 0; o <= last; o++) {
-                const double e = s->sq[o + s0 + sec] - s->sq[o + s0];
-                const float xr = s->sa[o].re / (float)N, xi = s->sa[o].im / (float)N;
-                if (e > still) s->fits[o] += (xr * xr + xi * xi) / (float)e;
+        cpx_t *kb = s->pz + (size_t)pieces * (size_t)M, *yb = kb + M, *xb = yb + M;
+        const float by = 1 / ((float)M * (float)M);
+        for (int j = 0; j < pieces; j++) spectrum(s->tw, N, s->ya + j * sec, s->pz + (size_t)j * (size_t)M, M, 1);
+        for (int t = 0; (t + 1) * sec <= s->n; t++) {
+            const int s0 = t * sec;
+            for (int m = 0; m < M; m++) yb[m] = m < sec ? (cpx_t){ zr[o0 + s0 + m] > 0 ? 1 : -1, zi[o0 + s0 + m] > 0 ? 1 : -1 } : (cpx_t){ 0, 0 };
+            spectrum(s->tw, N, yb, kb, M, 1);
+            for (int q = 0; q * sec < last && q + t < pieces; q++) {
+                /* the sound's times the bits' mirrored, and mirrored once more for the way back */
+                const cpx_t *zb = s->pz + (size_t)(q + t) * (size_t)M;
+                for (int m = 0; m < M; m++) { const cpx_t z = zb[m], k = kb[m]; yb[m] = (cpx_t){ z.re * k.re + z.im * k.im, -(z.im * k.re - z.re * k.im) }; }
+                spectrum(s->tw, N, yb, xb, M, 1);
+                const float *e = s->ef + s0 + q * sec;
+                const int upto = (q + 1) * sec >= last ? last - q * sec : sec - 1;       /* the last piece: its one place more */
+                for (int r = 0; r <= upto; r++) if (e[r] > still) s->fits[q * sec + r] += (xb[r].re * xb[r].re + xb[r].im * xb[r].im) * by / e[r];
             }
         }
         float own = s->fits[o0], other = 0;
@@ -571,9 +576,10 @@ static void block(slices_t *s, uint8_t *out)
 }
 static bool take(slices_t *s, const int16_t **pcm, size_t *n, uint8_t *out)
 {
-    while (stream_next(&s->in, pcm, n, s->re + s->have, s->im + s->have, (size_t)s->all))
+    for (;;) {
+        if (!stream_next(&s->in, pcm, n, s->re + s->have, s->im + s->have, (size_t)s->all)) return false;
         if (++s->have == s->all) { block(s, out); return true; }
-    return false;
+    }
 }
 bool slices_put(slices_t *s, const int16_t **pcm, size_t *n, uint8_t *out)
 {

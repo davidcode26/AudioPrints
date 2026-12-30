@@ -213,6 +213,12 @@ void   slices_find_all(slices_find_t *f);                  /* every block was gi
  * hit: like as slices_fit's; worth, while searching: 1 and more is over the bar; at: as slices_fit's. */
 int    slices_find_now(slices_find_t *f, slices_read_t read, slices_read_t wide, void *arg, slices_kin_t kin, void *kin_arg, slices_hit_t *out);
 
+/* The sum of the n products of a and b, with the chip's SIMD where it has one (core 1 of the S31; n from 32 on). a lies at an
+ * address that 16 divides, b anywhere with 32 bytes behind its end that may be read: slices_room gives such memory, which
+ * free() gives back. For others that add up the same way, as the step down to 8 kHz before the slices. */
+int64_t slices_dot(const int16_t *a, const int16_t *b, int n);
+void  *slices_room(size_t bytes);
+
 /* What adds up, for tests and for telling: 0 plain C, 1 Apple's Accelerate, 2 the ESP32-S31's SIMD (on its core 1 only, and only
  * after it has given what plain C gives) */
 int    slices_sums(void);

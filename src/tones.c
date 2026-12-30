@@ -7,7 +7,9 @@
 
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
-#define ALLOC(n) heap_caps_calloc_prefer(1, n, 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+/* outside the chip (PSRAM): each listener has 14 KB of these, and the memory inside is what the sound output and the radio
+ * can't have from elsewhere. A block that fits the chip's cache is read as fast (measured on an ESP32-S31). */
+#define ALLOC(n) heap_caps_calloc_prefer(1, n, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 #else
 #define ALLOC(n) calloc(1, n)
 #endif

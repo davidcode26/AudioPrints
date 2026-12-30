@@ -10,10 +10,10 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "soc/soc_caps.h"
-/* The memory in the chip is faster, but may not have so much in one piece */
+/* The memory in the chip, where 96 KB of it stay free: others need it and can't have theirs from elsewhere (see slices.c) */
 static void *alloc(size_t n)
 {
-    void *p = heap_caps_aligned_calloc(16, 1, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    void *p = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= n + 96 * 1024 ? heap_caps_aligned_calloc(16, 1, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : NULL;
     return p ? p : heap_caps_aligned_calloc(16, 1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }
 #define ALLOC(n) alloc(n)
