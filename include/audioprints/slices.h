@@ -97,6 +97,16 @@ void   slices_heard_put(slices_heard_t *h, const int16_t *pcm, size_t n);    /* 
  * would be. Only places where all that was heard lies within the song. Returns 0 if there is none, too little was heard, or no memory. */
 float  slices_fit(slices_heard_t *h, const uint8_t *print, int blocks, long *at);
 
+/* The same where the place is about known, as after a scan: only where the song would now be within `around` samples of at. That is
+ * a handful of places, and takes only the blocks that what was heard lies on there: slices_near says which, and records are those,
+ * `blocks` of them from block `first` on (fewer, where the song ends earlier: then say how many there are). The whole print does
+ * as well, with first 0. Seconds heard before the song begins or after the blocks given don't count; 0 if fewer than SLICES_LEAST
+ * do. found: where the song is now, as slices_fit's at.
+ * On the ESP32 every place of what was heard lies in PSRAM; the place a block names is copied into the chip's own memory once,
+ * and laid on the records there. Have the records in the chip's own memory, too. */
+void   slices_near(slices_heard_t *h, long at, long around, int *first, int *blocks);
+float  slices_fit_near(slices_heard_t *h, const uint8_t *records, int first, int blocks, long at, long around, long *found);
+
 /* like: slices_fit's. worth: how far that is above what any place of any song has, in their spreads. at: as slices_fit's */
 typedef struct { uint32_t song; float like, worth; long at; } slices_hit_t;
 /* The same recording in another length, or a copy: not a rival. NULL: there are none */

@@ -126,6 +126,16 @@ int main(void)
         float fit[3]; long at = 0;
         for (int i = 0; i < 3; i++) fit[i] = slices_fit(h, print[i], blocks[i], i == 1 ? &at : NULL);
         CHECK(slices_fit(h, print[1], 1, NULL) == 0);                         /* a song shorter than what was heard */
+        {   /* the place about known: the same fit from a few blocks, and nothing like it a second away */
+            int first, nb; long found = 0;
+            slices_near(h, at + 300, 800, &first, &nb);
+            CHECK(first >= 1 && nb >= 2 && nb <= 4 && first + nb <= blocks[1]);
+            const float near = slices_fit_near(h, print[1] + R * (size_t)first, first, nb, at + 300, 800, &found);
+            CHECK(near == fit[1] && found == at && slices_fit_near(h, print[1], 0, blocks[1], at, 0, &found) == fit[1] && found == at);
+            CHECK(slices_fit_near(h, print[1], 0, blocks[1], at + 8000, 400, NULL) < 0.6f * fit[1]);
+            CHECK(slices_fit_near(h, print[1], 0, blocks[1], 3 * SLICES_RATE, 0, NULL) > 0);          /* the song began after the listening did: 3 of its seconds count */
+            CHECK(slices_fit_near(h, print[1], 0, blocks[1], 2 * SLICES_RATE, 0, NULL) == 0);
+        }
         printf("%3d Hz, every %2d. sample, %3d bits a second: the song %.1f, now at %ld (it is at %ld), the others %.1f and %.1f\n", wide, plan.keep, slices_bits(plan), fit[1], at, from + HEARD, fit[0], fit[2]);
         CHECK(fit[1] > 1.5f * fit[0] && fit[1] > 1.5f * fit[2] && labs(at - from - HEARD) <= 2 * plan.every);
         if (t && WANT[t][0] == WANT[t - 1][0]) CHECK(fit[1] > before);         /* more bits, a better fit */
