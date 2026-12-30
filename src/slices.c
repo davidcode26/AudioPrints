@@ -204,24 +204,38 @@ static bool bank_make(bank_t *b, int every)
     }
     return true;
 }
-/* The spectrum of n numbers, every `step`-th of in: n is a product of small numbers (400 and 50 are of 2s and 5s) */
-static void spectrum(const bank_t *b, const cpx_t *in, cpx_t *out, int n, int step)
+/* The spectrum of n numbers, every `step`-th of in: n is a product of 2s and 5s (400, 50, 200, 1600).
+ * tw: a turn in `all` steps, which n divides */
+static void spectrum(const cpx_t *tw, int all, const cpx_t *in, cpx_t *out, int n, int step)
 {
-    if (n == 1) { *out = *in; return; }
-    int p = 2;
-    while (n % p) p++;
-    const int m = n / p, turn = b->every / n;
-    for (int q = 0; q < p; q++) spectrum(b, in + q * step, out + q * m, m, step * p);
-    for (int k = 0; k < m; k++) {
-        cpx_t t[8];
-        if (p > 8) return;
-        for (int q = 0; q < p; q++) t[q] = out[q * m + k];
-        for (int g = 0; g < p; g++) {
-            const int i = k + g * m;
-            cpx_t a = t[0];
-            for (int q = 1; q < p; q++) { const cpx_t w = b->tw[(int)((long)q * i * turn % b->every)]; a.re += t[q].re * w.re - t[q].im * w.im; a.im += t[q].re * w.im + t[q].im * w.re; }
-            out[i] = a;
+    const int p = n & 1 ? 5 : 2, m = n / p, turn = all / n;
+    if (m == 1) for (int q = 0; q < p; q++) out[q] = in[q * step];
+    else for (int q = 0; q < p; q++) spectrum(tw, all, in + q * step, out + q * m, m, step * p);
+    if (p == 2) {
+        for (int k = 0, at = 0; k < m; k++, at += turn) {
+            const cpx_t w = tw[at], a = out[k], b = out[m + k];
+            const float re = b.re * w.re - b.im * w.im, im = b.re * w.im + b.im * w.re;
+            out[k] = (cpx_t){ a.re + re, a.im + im }; out[m + k] = (cpx_t){ a.re - re, a.im - im };
         }
+        return;
+    }
+    /* five at a time: each turned to its place, then the five-cornered sums, which are the same numbers for all */
+    static const float C1 = 0.30901699f, C2 = -0.80901699f, S1 = 0.95105652f, S2 = 0.58778525f;
+    cpx_t *o0 = out, *o1 = out + m, *o2 = out + 2 * m, *o3 = out + 3 * m, *o4 = out + 4 * m;
+    for (int k = 0, at = 0; k < m; k++, at += turn) {
+        const cpx_t w1 = tw[at], w2 = tw[2 * at], w3 = tw[3 * at], w4 = tw[4 * at];      /* 4 * at < all: k < n / 5 */
+        const cpx_t a0 = o0[k];
+        const cpx_t a1 = { o1[k].re * w1.re - o1[k].im * w1.im, o1[k].re * w1.im + o1[k].im * w1.re };
+        const cpx_t a2 = { o2[k].re * w2.re - o2[k].im * w2.im, o2[k].re * w2.im + o2[k].im * w2.re };
+        const cpx_t a3 = { o3[k].re * w3.re - o3[k].im * w3.im, o3[k].re * w3.im + o3[k].im * w3.re };
+        const cpx_t a4 = { o4[k].re * w4.re - o4[k].im * w4.im, o4[k].re * w4.im + o4[k].im * w4.re };
+        const cpx_t s1 = { a1.re + a4.re, a1.im + a4.im }, d1 = { a1.re - a4.re, a1.im - a4.im };
+        const cpx_t s2 = { a2.re + a3.re, a2.im + a3.im }, d2 = { a2.re - a3.re, a2.im - a3.im };
+        const cpx_t e1 = { a0.re + C1 * s1.re + C2 * s2.re, a0.im + C1 * s1.im + C2 * s2.im }, f1 = { S1 * d1.im + S2 * d2.im, -(S1 * d1.re + S2 * d2.re) };
+        const cpx_t e2 = { a0.re + C2 * s1.re + C1 * s2.re, a0.im + C2 * s1.im + C1 * s2.im }, f2 = { S2 * d1.im - S1 * d2.im, -(S2 * d1.re - S1 * d2.re) };
+        o0[k] = (cpx_t){ a0.re + s1.re + s2.re, a0.im + s1.im + s2.im };
+        o1[k] = (cpx_t){ e1.re + f1.re, e1.im + f1.im }; o4[k] = (cpx_t){ e1.re - f1.re, e1.im - f1.im };
+        o2[k] = (cpx_t){ e2.re + f2.re, e2.im + f2.im }; o3[k] = (cpx_t){ e2.re - f2.re, e2.im - f2.im };
     }
 }
 /* One sample of every slice, from the taps samples of sound at x, the first of which is sample `at` of all (as far as RATE
@@ -242,7 +256,7 @@ static void bank_run(bank_t *b, const int16_t *x, unsigned at, float *re, float 
 #endif
         b->in[r] = (cpx_t){ a, -s };
     }
-    spectrum(b, b->in, b->out, L, 1);
+    spectrum(b->tw, L, b->in, b->out, L, 1);
     for (int c = 0; c < b->chans; c++) {
         const unsigned ph = (unsigned)((uint64_t)at * (unsigned)(b->low + c * wide) % RATE);
         const float c0 = b->turn[ph], s0 = b->turn[(ph + 3 * RATE / 4) % RATE];
@@ -295,7 +309,8 @@ struct slices {
     float *re, *im;                          /* every place, `all` samples each */
     long fed, made;                          /* samples of sound taken, and that the blocks made so far hold */
     float *loud, *good;                      /* how much sound each place has in the block, and how good it is for a slice */
-    int8_t *sign;                            /* the bits a place that is tried would have */
+    cpx_t *tw, *za, *sa, *ya;                /* for trying a place: a turn in `all` steps, its spectrum, that of a second of its bits, and both laid on each other */
+    double *sq; float *fits;                 /* its loudness added up, and how it fits itself at every place */
 };
 
 slices_t *slices_create(slices_plan_t plan, int low, int high)
@@ -313,15 +328,17 @@ slices_t *slices_create(slices_plan_t plan, int low, int high)
     if (s->last < s->first) { slices_destroy(s); return NULL; }
     const size_t places = (size_t)s->in.bank.chans;
     s->re = malloc(sizeof(float) * places * (size_t)s->all); s->im = malloc(sizeof(float) * places * (size_t)s->all);
-    s->loud = malloc(sizeof(float) * places); s->good = malloc(sizeof(float) * places); s->sign = malloc((size_t)(2 * s->n));
-    if (!s->re || !s->im || !s->loud || !s->good || !s->sign) { slices_destroy(s); return NULL; }
+    s->loud = malloc(sizeof(float) * places); s->good = malloc(sizeof(float) * places); s->tw = malloc(sizeof(cpx_t) * (size_t)s->all); s->za = malloc(sizeof(cpx_t) * (size_t)s->all); s->sa = malloc(sizeof(cpx_t) * (size_t)s->all); s->ya = malloc(sizeof(cpx_t) * (size_t)s->all);
+    s->sq = malloc(sizeof(double) * (size_t)(s->all + 1)); s->fits = malloc(sizeof(float) * (size_t)s->all);
+    if (!s->re || !s->im || !s->loud || !s->good || !s->tw || !s->za || !s->sa || !s->ya || !s->sq || !s->fits) { slices_destroy(s); return NULL; }
+    for (int i = 0; i < s->all; i++) s->tw[i] = (cpx_t){ (float)cos(2 * M_PI * i / s->all), (float)-sin(2 * M_PI * i / s->all) };
     slices_start(s);
     return s;
 }
 void slices_destroy(slices_t *s)
 {
     if (!s) return;
-    stream_free(&s->in); free(s->re); free(s->im); free(s->loud); free(s->good); free(s->sign); free(s);
+    stream_free(&s->in); free(s->re); free(s->im); free(s->loud); free(s->good); free(s->tw); free(s->za); free(s->sa); free(s->ya); free(s->sq); free(s->fits); free(s);
 }
 void slices_start(slices_t *s)
 {
@@ -362,27 +379,32 @@ static void block(slices_t *s, uint8_t *out)
         for (int i = 0; i < b->chans; i++) if (good[i] == -1 && loud[i] > 0 && (c < 0 || loud[i] > loud[c])) c = i;
         if (c < 0) break;
         const float *zr = s->re + (size_t)c * (size_t)s->all, *zi = s->im + (size_t)c * (size_t)s->all;
-        double am = 0, am2 = 0;
-        for (int m = 0; m < s->n; m++) {
-            const double g = sqrt((double)zr[o0 + m] * zr[o0 + m] + (double)zi[o0 + m] * zi[o0 + m]);
-            am += g; am2 += g * g;
-            s->sign[2 * m] = zr[o0 + m] > 0 ? 1 : -1; s->sign[2 * m + 1] = zi[o0 + m] > 0 ? 1 : -1;
-        }
-        float own = 0, other = 0;
-        for (int o = 0; o + s->n <= s->all; o++) {
-            if (abs(o - o0) < 3 && o != o0) continue;
-            float sum = 0;
-            for (int s0 = 0; s0 + sec <= s->n; s0 += sec) {
-                float xr = 0, xi = 0, e = 0;
-                for (int m = s0; m < s0 + sec; m++) {
-                    const float re = zr[m + o], im = zi[m + o];
-                    xr += re * s->sign[2 * m] + im * s->sign[2 * m + 1]; xi += im * s->sign[2 * m] - re * s->sign[2 * m + 1]; e += re * re + im * im;
-                }
-                if (e > 0) sum += (xr * xr + xi * xi) / e;
+        /* Its bits, second by second, laid on it at every place of the 10 seconds at once: the spectrum of the one times that
+         * of the other, turned back, is what the bits and the sound have together at each place. Place by place, sample by
+         * sample, it took five times as long for the wide slice. */
+        const int N = s->all, last = N - s->n;
+        float am = 0, am2 = 0;                 /* no doubles here: the chip has to work them out by hand */
+        for (int m = 0; m < s->n; m++) { const float g2 = zr[o0 + m] * zr[o0 + m] + zi[o0 + m] * zi[o0 + m]; am += sqrtf(g2); am2 += g2; }
+        s->sq[0] = 0;
+        for (int m = 0; m < N; m++) { s->ya[m] = (cpx_t){ zr[m], zi[m] }; s->sq[m + 1] = s->sq[m] + (double)zr[m] * zr[m] + (double)zi[m] * zi[m]; }
+        spectrum(s->tw, N, s->ya, s->za, N, 1);
+        for (int o = 0; o <= last; o++) s->fits[o] = 0;
+        const double still = 1e-9 * s->sq[N];     /* a second with less sound than this has none: what is left of taking one sum from another */
+        for (int s0 = 0; s0 + sec <= s->n; s0 += sec) {
+            for (int m = 0; m < N; m++) s->ya[m] = m >= s0 && m < s0 + sec ? (cpx_t){ zr[o0 + m] > 0 ? 1 : -1, zi[o0 + m] > 0 ? 1 : -1 } : (cpx_t){ 0, 0 };
+            spectrum(s->tw, N, s->ya, s->sa, N, 1);
+            /* the sound's times the bits' mirrored, and mirrored once more for the way back */
+            for (int m = 0; m < N; m++) { const cpx_t z = s->za[m], b = s->sa[m]; s->ya[m] = (cpx_t){ z.re * b.re + z.im * b.im, -(z.im * b.re - z.re * b.im) }; }
+            spectrum(s->tw, N, s->ya, s->sa, N, 1);
+            for (int o = 0; o <= last; o++) {
+                const double e = s->sq[o + s0 + sec] - s->sq[o + s0];
+                const float xr = s->sa[o].re / (float)N, xi = s->sa[o].im / (float)N;
+                if (e > still) s->fits[o] += (xr * xr + xi * xi) / (float)e;
             }
-            if (o == o0) own = sum; else if (sum > other) other = sum;
         }
-        const double varies = am > 0 ? fmax(am2 * s->n / (am * am) - 1, 1e-3) : 1e-3;
+        float own = s->fits[o0], other = 0;
+        for (int o = 0; o <= last; o++) if (abs(o - o0) >= 3 && s->fits[o] > other) other = s->fits[o];
+        const double varies = am > 0 ? fmax((double)am2 * s->n / ((double)am * am) - 1, 1e-3) : 1e-3;
         const double unlike = own > 0 ? fmax(1 - other / own, 0.01) : 0.01;
         good[c] = (float)(loud[c] * sqrt((double)(b->low + c * wide)) * unlike * unlike * unlike / varies);
     }

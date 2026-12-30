@@ -14,7 +14,8 @@
  *     slices_plan_t plan;
  *     slices_plan(&plan, SLICES_CONFIRM_WIDTH, 90);
  *
- * A whole slice takes 2 bits for each Hz of its width, and a little for the record: 44 bits a second at 20 Hz, 324 at 160 Hz.
+ * A slice has as many samples a second as it is Hz wide, 2 bits each: 40 bits a second at 20 Hz, 320 at 160 Hz. With the 16
+ * bits before each record a print comes to 44 and 324.
  * The wide one may have fewer, by thinning: only every keep-th sample of the slice is written down. Whoever listens stores
  * nothing, has every sample, and lays the kept ones on theirs. Where the place in the song is about known, as after a scan,
  * little is lost but the bits not kept: each doubling of the bits raises how far the right place stands above the wrong ones 1.4
