@@ -161,8 +161,11 @@ int    slices_scan_best(slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices
  *
  * All of the above together, for sound that keeps coming. While no song is on: a scan of the library now and then, with the
  * last SLICES_SCAN seconds; the songs it names are kept with their places, and whenever asked, each is laid on again as numbers
- * where it should be by now, with all that was heard since (SLICES_LONG seconds at most). A song is named when it is
- * SLICES_SURE times as like as the best other one. Then it is on, and no scan is needed: the last seconds are laid on it where
+ * on the sound that has come since that scan began, in stretches of SLICES_STRETCH seconds: at its place, and up to half a
+ * second either side of it. A stretch that is aligned adds, one where the song fits better elsewhere takes away: stretches
+ * of the song that is on all lie at one place, to a sample of the slice (50 ms), and a held note or a loop that other songs
+ * share lies anywhere. The sound that came before the scan's counts as well, as far back as it is kept and helps the song. A
+ * song is named when two stretches or more add up to what no wrong song had. Then it is on, and no scan is needed: the last seconds are laid on it where
  * it should be, and where it is found is where it is looked for next, so clocks that drift apart are followed. It is off when it
  * has ended, or when nothing has fitted for SLICES_GONE_SECONDS.
  *
@@ -178,8 +181,7 @@ int    slices_scan_best(slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices
  *     case SLICES_SEARCHING: ...                              // hit: the best so far, if hit.like is above 0
  *     }
  */
-#define SLICES_SURE         2.8f             /* no other song had as much in 920 clips of songs that were not in the library */
-#define SLICES_FLOOR        3.0f             /* and where there is no other song: against what the best of some usually has */
+#define SLICES_STRETCH      5                /* seconds: sound after a scan, in such stretches, for the songs it named */
 #define SLICES_ON_SECONDS   10               /* of sound that are laid on the song that is on */
 #define SLICES_GOES_ON      2.5f             /* it is still that song: another song has that much there once in 100 times */
 #define SLICES_GONE_SECONDS 15
@@ -195,7 +197,8 @@ void   slices_find_heard(slices_find_t *f, const int16_t *pcm, size_t n);
 bool   slices_find_part(slices_find_t *f);                 /* false: a song is on, or fewer than SLICES_SCAN seconds were heard */
 slices_scan_t *slices_find_scan(slices_find_t *f);
 void   slices_find_all(slices_find_t *f);                  /* every block was given: the songs the scan names are kept */
-/* hit: like as slices_fit's; worth: how many times as like as the best other song, while searching; at: as slices_fit's */
+/* hit: like as slices_fit's; worth, while searching: 1 and more is sure, and the song is on; at: as slices_fit's.
+ * kin is not asked yet. */
 int    slices_find_now(slices_find_t *f, slices_read_t read, void *arg, slices_kin_t kin, void *kin_arg, slices_hit_t *out);
 
 /* What adds up, for tests and for telling: 0 plain C, 1 Apple's Accelerate, 2 the ESP32-S31's SIMD (on its core 1 only, and only

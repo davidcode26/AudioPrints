@@ -238,8 +238,9 @@ int main(void)
             all[i] = malloc(sizeof(int16_t) * (size_t)N); lib.print[i] = malloc(R * (BLOCKS + 2)); CHECK(all[i] && lib.print[i]); song(700 + (unsigned)i, all[i], N);
             lib.nb[i] = print_of(plan, 0, 0, all[i], N, lib.print[i], 0);
         }
-        for (int drift = -1; drift <= 1; drift++) {                      /* 200 millionths slow, right, fast */
-            const double step = 1 + drift * 200e-6;
+        for (int drift = -1; drift <= 2; drift++) {                      /* 200 millionths slow, right, fast; and with the first scan late */
+            const int late = drift == 2 ? 24 : 0;
+            const double step = 1 + (drift == 2 ? 0 : drift) * 200e-6;
             slices_find_t *f = slices_find_create(plan, SONGS);
             slices_hit_t hit;
             CHECK(f);
@@ -259,7 +260,7 @@ int main(void)
                     piece[i] = (int16_t)(x / 2 + (int)(rnd(&seed) % 2001) - 1000);
                 }
                 slices_find_heard(f, piece, SLICES_RATE);
-                if (state != SLICES_ON && sec % 5 == 4 && slices_find_part(f)) {
+                if (state != SLICES_ON && sec % 5 == 4 && sec >= late && slices_find_part(f)) {
                     for (int L = 0; L < BLOCKS + 2; L++) for (int i = 0; i < SONGS; i++) if (L < lib.nb[i]) slices_scan_block(slices_find_scan(f), (uint32_t)i, L, lib.print[i] + R * (size_t)L);
                     slices_find_all(f);
                 }
@@ -276,8 +277,8 @@ int main(void)
                 CHECK(!(named >= 0 && sec < first) || now == SLICES_ON);         /* once named it stays on until it ends */
                 state = now;
             }
-            printf("clocks %+d millionths apart: named after %d s, followed for %d s to within %.0f ms; off %d s after it ended, the next song named %d s after it began\n", drift * 200, named, first - named, worst / 8, off, again);
-            CHECK(named >= 0 && named <= 15 && worst <= 2 * plan.every && off >= 0 && off <= SLICES_ON_SECONDS + SLICES_GONE_SECONDS + 2 && again >= 0 && state == SLICES_ON);
+            printf("%sclocks %+d millionths apart: named after %d s, followed for %d s to within %.0f ms; off %d s after it ended, the next song named %d s after it began\n", late ? "the first scan after 25 s, " : "", late ? 0 : drift * 200, named, first - named, worst / 8, off, again);
+            CHECK(named >= 0 && named <= 25 && (!late || named == late + 1) && worst <= 2 * plan.every && off >= 0 && off <= SLICES_ON_SECONDS + SLICES_GONE_SECONDS + 2 && again >= 0 && state == SLICES_ON);
             slices_find_destroy(f);
         }
         for (int i = 0; i < SONGS; i++) { free(all[i]); free(lib.print[i]); }
