@@ -111,14 +111,21 @@ static bool simd(void)
 }
 
 int32_t print_sum(const int8_t *a, const int8_t *b, int n) { return simd() ? sum_simd(a, b, n) : print_sum_plain(a, b, n); }
-#elif defined(__APPLE__) && defined(__aarch64__)              /* every Mac with Apple's chip, and iPhones since the A11 */
+#elif (defined(__APPLE__) || defined(__ANDROID__)) && defined(__aarch64__)
 #include <arm_neon.h>
-__attribute__((target("dotprod"))) int32_t print_sum(const int8_t *a, const int8_t *b, int n)
+#ifdef __ANDROID__
+#include <sys/auxv.h>
+#define HAS_DOTPROD (getauxval(AT_HWCAP) >> 20 & 1)           /* HWCAP_ASIMDDP: phones with only the oldest 64-bit cores don't */
+#else
+#define HAS_DOTPROD 1                                         /* every Mac with Apple's chip, and iPhones since the A11 */
+#endif
+__attribute__((target("dotprod"))) static int32_t sum_neon(const int8_t *a, const int8_t *b, int n)
 {
     int32x4_t s = vdupq_n_s32(0);
     for (; n; n--, a += 16, b += 16) s = vdotq_s32(s, vld1q_s8(a), vld1q_s8(b));
     return vaddvq_s32(s);
 }
+int32_t print_sum(const int8_t *a, const int8_t *b, int n) { return HAS_DOTPROD ? sum_neon(a, b, n) : print_sum_plain(a, b, n); }
 #else
 int32_t print_sum(const int8_t *a, const int8_t *b, int n) { return print_sum_plain(a, b, n); }
 #endif
