@@ -213,6 +213,11 @@ void   slices_find_all(slices_find_t *f);                  /* every block was gi
  * Songs may have none while others do: wide is first asked for 0 blocks of a song, and -1 says that there is none of it; such a song needs two stretches.
  * hit: like as slices_fit's; worth, while searching: 1 and more is over the bar; at: as slices_fit's. */
 int    slices_find_now(slices_find_t *f, slices_read_t read, slices_read_t wide, void *arg, slices_kin_t kin, void *kin_arg, slices_hit_t *out);
+/* Where in the song that is on the sound may be now, the best first, which is hit.at: a refrain or a loop comes more than once, and a song is often named
+ * before it is clear which one this is. Returns how many places; 0: no song is on. settled: only one is left. That may end again later, when the song was
+ * moved or the place was wrong after all. heard: how much of it was heard, in samples */
+#define SLICES_PLACES 8
+int    slices_find_places(const slices_find_t *f, long at[SLICES_PLACES], long *heard, bool *settled);
 
 /* ---- two songs: are they one recording? (slices_same.c) ----
  * Without their sound, from their prints alone, made over the same range with every place kept. First their outlines: one byte a block, of the 20 Hz print.

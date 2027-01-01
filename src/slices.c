@@ -726,8 +726,8 @@ static int heard_n(slices_heard_t *h)
 }
 /* What was heard, laid on a song wherever its first sample falls on one of the song's samples from..to, counted from the
  * song's beginning. print: the records of `blocks` blocks from block `first` on; seconds of other blocks don't count, and a
- * place counts if `least` seconds do. */
-static float fit(slices_heard_t *h, const uint8_t *print, int first, int blocks, long from, long to, int least, long *at)
+ * place counts if `least` seconds do. all: what each place has, 0 for one that doesn't count; NULL: nobody wants that */
+static float fit(slices_heard_t *h, const uint8_t *print, int first, int blocks, long from, long to, int least, long *at, float *all)
 {
     const slices_plan_t p = h->plan;
     const int per = samples(p), sec = RATE / p.every, keep = keep_of(p), ks = sec / keep, n = heard_n(h);
@@ -772,8 +772,10 @@ static float fit(slices_heard_t *h, const uint8_t *print, int first, int blocks,
             const double xi = (double)(sums(hi, ar, c) - sums(hr, ai, c));
             if (e > 0) { score += (xr * xr + xi * xi) / e / 2; pieces++; }
         }
+        if (all) all[l - from] = 0;
         if (pieces < least) continue;
         score /= pieces;
+        if (all) all[l - from] = (float)score;
         if (score > best) { best = (float)score; if (at) *at = l * p.every + store_since(&h->heard, n + h->back); }
     }
 out:
@@ -782,7 +784,7 @@ out:
 }
 float slices_fit(slices_heard_t *h, const uint8_t *print, int blocks, long *at)
 {
-    return fit(h, print, 0, blocks, 0, (long)blocks * span(h->plan) - heard_n(h), 1, at);
+    return fit(h, print, 0, blocks, 0, (long)blocks * span(h->plan) - heard_n(h), 1, at, NULL);
 }
 static long down(long a, long b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 void slices_near(slices_heard_t *h, long at, long around, int *first, int *blocks)
@@ -795,7 +797,7 @@ void slices_near(slices_heard_t *h, long at, long around, int *first, int *block
 float slices_fit_near(slices_heard_t *h, const uint8_t *records, int first, int blocks, long at, long around, long *found)
 {
     const long since = store_since(&h->heard, heard_n(h) + h->back), every = h->plan.every;
-    return fit(h, records, first, blocks, down(at - around - since, every), down(at + around - since + every - 1, every), SLICES_LEAST, found);
+    return fit(h, records, first, blocks, down(at - around - since, every), down(at + around - since + every - 1, every), SLICES_LEAST, found, NULL);
 }
 
 /* ---- a scan: every block of a library, layer by layer, each with the blocks of its song around it ---- */
@@ -1011,7 +1013,8 @@ int slices_scan_best(slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices_ki
 /* shift: where the song is, less the sound that has come. born: how much sound had come when the scan that named it began */
 /* seen: the shift it was found at last. done: how much sound had come at the end of the last stretch it was laid on; sum,
  * stretches: what those added up to. wide: has it a wide print? 1, or -1; 0: not asked yet */
-typedef struct { uint32_t song; int64_t shift, seen, born, done; float like, sure, sum; int stretches; bool old; int8_t wide; } find_song_t;
+/* from: the sound that counts for it began there */
+typedef struct { uint32_t song; int64_t shift, seen, born, done, from; float like, sure, sum; int stretches; bool old; int8_t wide; } find_song_t;
 struct slices_find {
     slices_plan_t plan;
     slices_plan_t wide; slices_heard_t *big; uint8_t *rec; size_t big_rec;       /* the wide print, when there is one */
@@ -1021,6 +1024,8 @@ struct slices_find {
     find_song_t kept[FIND_KEPT]; int nkept;
     bool on; find_song_t now; int64_t good;  /* the song that is on; and how much sound had come when it fitted last */
     int64_t fresh; float well;               /* and when its last SLICES_NEW_SECONDS alone did; how it has been fitting, -1: not seen yet */
+    struct { int64_t shift; float like; } at[SLICES_PLACES]; int places;          /* where in it the sound fits, the best first */
+    bool settled; int64_t laid;              /* only one of them is left; and when the whole song was laid on last */
 };
 slices_find_t *slices_find_create(slices_plan_t plan, slices_plan_t wide, uint32_t tracks)
 {
@@ -1069,7 +1074,7 @@ void slices_find_all(slices_find_t *f)
         }
         if (k < f->nkept) continue;          /* it is kept, and where it is has been followed since */
         if (f->nkept < FIND_KEPT) k = f->nkept++; else k = worst;
-        f->kept[k] = (find_song_t){ .song = hit[i].song, .shift = shift, .seen = shift, .born = f->part, .done = f->part, .like = 0 };      /* not laid on yet */
+        f->kept[k] = (find_song_t){ .song = hit[i].song, .shift = shift, .seen = shift, .born = f->part, .done = f->part, .from = f->part - (int64_t)SLICES_SCAN * RATE, .like = 0 };      /* not laid on yet */
     }
 }
 /* How many seconds of what was heard are laid on a song */
@@ -1164,6 +1169,87 @@ static slices_read_t find_wide(slices_find_t *f, find_song_t *s, slices_read_t w
 }
 /* What no wrong song that a scan named had after so many stretches, of 20,000, and an eighth more or better */
 static float find_bar(bool wide, int stretches) { return wide ? 6.0f + 6.0f * (float)stretches : 11.0f + 1.3f * (float)stretches; }
+/* Where in the song that is on can this be? A refrain, a loop or a beat comes more than once, and ten seconds of it fit as well elsewhere, so the song
+ * is laid on everywhere with what was heard of it, up to SLICES_LONG seconds, and every place stays that isn't clearly behind the best one.
+ * How far behind the right one can be, of 189 clips of 63 songs under noise half as loud: never below 0.42 of the best one after 10 s, 0.61
+ * after 15, 0.67 after 20, 0.76 after 25, 0.85 after 30. The best one was the wrong one in 7.4% after 10 s, and in 1% after 30.
+ * false: no memory, or the song can't be read: what was known stays */
+#define FIND_FAR     4.0f                    /* no other song has that much anywhere in it with ten seconds heard (3.6) */
+static bool find_places(slices_find_t *f, slices_read_t read, void *arg)
+{
+    const long every = f->plan.every, sec = RATE / every, per = SLICES_BLOCK * sec;
+    int secs = (int)((f->fed - f->now.from) / RATE);
+    if (secs > SLICES_LONG) secs = SLICES_LONG;
+    find_use(f, secs, 0);
+    const int n = heard_n(f->heard), least = n / (int)sec / 2 > SLICES_LEAST ? n / (int)sec / 2 : SLICES_LEAST;
+    if (n < SLICES_LEAST * sec) return false;
+    f->laid = f->fed;
+    const long since = store_since(&f->heard->heard, n);
+    const long begin = -(n - least * sec), step = FIND_BLOCKS * per - n - per;      /* so many places with the blocks in hand */
+    float *like = NULL; long count = 0, room = 0;
+    uint8_t rec[FIND_BLOCKS * SCAN_REC];
+    for (long l = begin;; l += step) {
+        const int first = l < 0 ? 0 : (int)(l / per), want = (int)((l + step + n) / per) - first + 1;
+        const int got = read(arg, f->now.song, first, want < FIND_BLOCKS ? want : FIND_BLOCKS, rec);
+        if (got <= 0) break;
+        if (count + step > room) {
+            float *more = outside(sizeof *like * (size_t)(room = room * 2 + 8 * step));
+            if (more && count) memcpy(more, like, sizeof *like * (size_t)count);
+            free(like);
+            if (!(like = more)) return false;
+        }
+        fit(f->heard, rec, first, got, l, l + step - 1, least, NULL, like + count);
+        count += step;
+        forget(f->heard);                    /* each block has a slice of its own: no more than these at a time */
+        if (got < want) break;
+    }
+    float best = 0;
+    for (long i = 0; i < count; i++) if (like[i] > best) best = like[i];
+    const float line = best * (0.2f + 0.02f * (float)(secs > 10 ? secs : 10)), low = line > SLICES_GOES_ON ? line : SLICES_GOES_ON;
+    int k = 0, others = 0;
+    const long apart = FIND_SAME / every;
+    for (long i = 0; i < count; i++) {
+        if (like[i] < low && like[i] < best) continue;
+        bool top = like[i] > 0;
+        for (long j = i - apart < 0 ? 0 : i - apart; j < count && j <= i + apart && top; j++) if (like[j] > like[i] || (like[j] == like[i] && j < i)) top = false;
+        if (!top) continue;
+        others++;
+        int x = k < SLICES_PLACES ? k++ : SLICES_PLACES;
+        if (x == SLICES_PLACES && f->at[--x].like >= like[i]) continue;
+        for (; x > 0 && f->at[x - 1].like < like[i]; x--) f->at[x] = f->at[x - 1];
+        f->at[x].like = like[i];
+        f->at[x].shift = (int64_t)(begin + i) * every + since - f->fed;
+    }
+    free(like);
+    if (k) { f->places = k; f->settled = others == 1 && (best >= FIND_FAR || secs >= 20); }
+    return k > 0;
+}
+/* The song that is on, every second: is it where it is thought to be? Until that is settled it is at the best of its places. Then it is looked up now and then,
+ * and soon when it doesn't fit there any more: somebody moved it, or it was the wrong place after all */
+static void find_where(slices_find_t *f, slices_read_t read, void *arg, bool lost)
+{
+    const int64_t since = f->fed - f->laid;
+    if (since < (int64_t)(!f->settled ? 1 : lost ? SLICES_CHANGED_SECONDS : SLICES_LONG / 2) * RATE) return;
+    const int64_t from = f->now.from, was = f->now.shift;
+    const bool had = f->settled;
+    if (had && lost) f->now.from = f->fed - (int64_t)SLICES_ON_SECONDS * RATE;          /* only what came since */
+    if (!find_places(f, read, arg)) { f->now.from = from; return; }
+    bool there = false;
+    for (int i = 0; i < f->places; i++) there |= llabs(f->at[i].shift - was) <= FIND_SAME;
+    if (had && (there || f->at[0].like < FIND_FAR)) { f->now.from = from; f->settled = true; f->places = 1; f->at[0].shift = was; return; }
+    f->now.shift = f->now.seen = f->at[0].shift;
+    if (had || f->at[0].like >= FIND_FAR) f->good = f->fresh = f->fed;
+}
+int slices_find_places(const slices_find_t *f, long at[SLICES_PLACES], long *heard, bool *settled)
+{
+    *settled = f->on && f->settled;
+    if (!f->on) return 0;
+    const int64_t came = f->fed - f->now.from;
+    *heard = came > (int64_t)SLICES_LONG * RATE ? (long)SLICES_LONG * RATE : (long)came;
+    if (f->settled || !f->places) { at[0] = (long)(f->now.shift + f->fed); return 1; }
+    for (int i = 0; i < f->places; i++) at[i] = (long)(f->at[i].shift + f->fed);
+    return f->places;
+}
 /* Are these two one recording, where they are now? Their prints on each other, signs on signs, the last ten seconds */
 static bool find_twins(slices_find_t *f, const find_song_t *a, const find_song_t *b, slices_read_t read, void *arg)
 {
@@ -1218,6 +1304,8 @@ int slices_find_now(slices_find_t *f, slices_read_t read, slices_read_t wide, vo
         find_use(f, SLICES_NEW_SECONDS, 0);
         find_song_t n = f->now;
         if (find_fit(f, &n, read, arg) >= SLICES_GOES_ON) { f->fresh = f->fed; f->well = f->well < 0 ? like : f->well + (like - f->well) / 15; }
+        find_where(f, read, arg, like < SLICES_GOES_ON || f->fed - f->fresh >= (int64_t)SLICES_CHANGED_SECONDS * RATE);
+        out->at = (long)(f->now.shift + f->fed);
         const bool changed = f->well >= SLICES_WELL && f->fed - f->fresh >= (int64_t)SLICES_CHANGED_SECONDS * RATE;
         if (like < 0 || changed || f->fed - f->good > (int64_t)SLICES_GONE_SECONDS * RATE) { f->on = false; f->nkept = 0; return SLICES_OFF; }
         return SLICES_ON;
@@ -1238,7 +1326,7 @@ int slices_find_now(slices_find_t *f, slices_read_t read, slices_read_t wide, vo
             for (int64_t end = s->born - (int64_t)SLICES_SCAN * RATE; s->stretches < most - 2 && end >= stretch && f->fed - (end - stretch) <= (int64_t)(SLICES_LONG - 1) * RATE; end -= stretch) {
                 find_use(f, SLICES_STRETCH, f->fed - end);
                 if (!find_stretch(f, s, read, big, arg, &adds) || adds < 1.5f) break;
-                s->sum += adds; s->stretches++; tried = true;
+                s->sum += adds; s->stretches++; s->from = end - stretch; tried = true;
             }
         }
         /* and on: what has come since the scan's, or since the last stretch */
@@ -1278,5 +1366,8 @@ int slices_find_now(slices_find_t *f, slices_read_t read, slices_read_t wide, vo
     }
     find_use(f, 0, 0);
     f->on = true; f->now = f->kept[best]; f->now.shift = f->now.seen; f->good = f->fresh = f->fed; f->well = -1; f->nkept = 0; f->scanning = false;
+    f->settled = false; f->places = 0;
+    find_places(f, read, arg);
+    if (f->places) { f->now.shift = f->now.seen = f->at[0].shift; out->at = (long)(f->now.shift + f->fed); }
     return SLICES_ON;
 }

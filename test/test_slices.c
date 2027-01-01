@@ -319,6 +319,42 @@ int main(void)
         free(lib.print[5]);
         for (int i = 0; i < SONGS; i++) { free(all[i]); free(lib.print[i]); free(lib.big[i]); }
     }
+    /* a song whose first half minute comes again: both places stay until the sound says which one it was, the right one is always among them, and the
+     * wrong one is never settled on. Then somebody moves it, and it is found where it is now */
+    {
+        enum { AGAIN = 30, IS = 110, L = IS * SLICES_RATE };
+        slices_plan_t plan, wide;
+        CHECK(slices_plan_make(&plan, 20, 1) && slices_plan_make(&wide, 160, 1));
+        const size_t R = slices_record(plan), W = slices_record(wide);
+        int16_t *all = malloc(sizeof *all * (size_t)L); find_lib_t lib = { .R = R, .W = W };
+        lib.print[0] = malloc(R * (IS / 5 + 2)); lib.big[0] = malloc(W * (IS / 5 + 2)); CHECK(all && lib.print[0] && lib.big[0]);
+        song(900, all, L);
+        memcpy(all + AGAIN * SLICES_RATE, all, sizeof *all * AGAIN * SLICES_RATE);
+        lib.nb[0] = print_of(plan, 0, 0, all, L, lib.print[0], 0); CHECK(print_of(wide, 0, 0, all, L, lib.big[0], 0) == lib.nb[0]);
+        for (int begins = 2; begins <= AGAIN + 2; begins += AGAIN) {
+            slices_find_t *f = slices_find_create(plan, wide, 1); slices_hit_t hit; int16_t piece[SLICES_RATE]; unsigned seed = 5;
+            long at[SLICES_PLACES], heard; bool settled; int two = 0, one = -1, back = -1;
+            CHECK(f); slices_find_start(f); CHECK(!slices_find_places(f, at, &heard, &settled) && !settled);
+            for (int sec = 0; sec < 75; sec++) {
+                const int from = sec < 45 ? begins + sec : (begins > AGAIN ? 62 : 78) + sec - 45;       /* moved: on, or back */
+                for (int i = 0; i < SLICES_RATE; i++) piece[i] = (int16_t)(all[from * SLICES_RATE + i] / 2 + (int)(rnd(&seed) % 3001) - 1500);
+                slices_find_heard(f, piece, SLICES_RATE);
+                if (sec % 5 == 4 && slices_find_part(f)) { for (int k = 0; k < lib.nb[0]; k++) slices_scan_block(slices_find_scan(f), 0, k, lib.print[0] + R * (size_t)k); slices_find_all(f); }
+                const int now = slices_find_now(f, find_read, find_wide, &lib, NULL, NULL, &hit), n = slices_find_places(f, at, &heard, &settled);
+                CHECK((now == SLICES_ON) == (n > 0) && n <= SLICES_PLACES && (!n || (at[0] == hit.at && heard > 0 && heard <= (long)SLICES_LONG * SLICES_RATE)) && (!settled || n == 1));
+                bool among = false;
+                for (int i = 0; i < n; i++) among |= labs(at[i] - (long)(from + 1) * SLICES_RATE) <= SLICES_RATE * 3 / 10;
+                if (sec < 45 && n) CHECK(among);
+                if (sec < 45 && n > 1) { CHECK(one < 0); two++; }
+                if (sec < 45 && settled && one < 0) one = sec;
+                if (sec >= 45 && settled && among && back < 0) back = sec - 44;
+            }
+            printf("it comes twice, begun at %d s: %d s at several places, settled after %d s; moved, and found again after %d s\n", begins, two, one + 1, back);
+            CHECK(two >= 3 && one > 0 && back > 0 && back <= 25);
+            slices_find_destroy(f);
+        }
+        free(all); free(lib.print[0]); free(lib.big[0]);
+    }
     for (int i = 0; i < 3; i++) free(pcm[i]);
     printf("slices OK\n");
     return 0;
