@@ -210,8 +210,24 @@ bool   slices_find_part(slices_find_t *f);                 /* false: a song is o
 slices_scan_t *slices_find_scan(slices_find_t *f);
 void   slices_find_all(slices_find_t *f);                  /* every block was given: the songs the scan names are kept */
 /* read gives blocks of the narrow print, wide those of the wide one (NULL: there is none; a song then needs two stretches).
+ * Songs may have none while others do: wide is first asked for 0 blocks of a song, and -1 says that there is none of it; such a song needs two stretches.
  * hit: like as slices_fit's; worth, while searching: 1 and more is over the bar; at: as slices_fit's. */
 int    slices_find_now(slices_find_t *f, slices_read_t read, slices_read_t wide, void *arg, slices_kin_t kin, void *kin_arg, slices_hit_t *out);
+
+/* ---- two songs: are they one recording? (slices_same.c) ----
+ * Without their sound, from their prints alone, made over the same range with every place kept. First their outlines: one byte a block, of the 20 Hz print.
+ * slices_outlines says in how many of the blocks they have in common both kept the same place, wherever b begins, up to 15 seconds sooner or later. Of 100,000
+ * pairs of songs that had nothing to do with each other one in 100 came to SLICES_MAYBE, and no copy was below 0.45. Then the prints themselves:
+ * slices_same lays b on a at each of those places, sign on sign, and says what part of the song goes together at the best one. Of 33 copies, each tried with 14 shifts of up to
+ * 7 seconds, 92 % came to SLICES_SAME. Other mixes of a song mostly stay below 0.8, one without its voice may come to 0.88: where the titles say that they
+ * are different versions, ask for more. 0: fewer than 5 blocks in common. */
+#define SLICES_MAYBE 0.42f
+#define SLICES_SAME  0.80f
+typedef struct { const uint8_t *print; int blocks; size_t size; } slices_song_t;      /* size: slices_record */
+void  slices_outline(slices_plan_t plan, const uint8_t *print, int blocks, uint8_t *out);
+float slices_outlines(const uint8_t *a, int na, const uint8_t *b, int nb);
+/* Both in 20 Hz (an, bn) and in 160 Hz (aw, bw). Some 1 ms on a computer */
+float slices_same(const slices_song_t *an, const slices_song_t *aw, const slices_song_t *bn, const slices_song_t *bw);
 
 /* The sum of the n products of a and b, with the chip's SIMD where it has one (core 1 of the S31; n from 32 on). a lies at an
  * address that 16 divides, b anywhere with 32 bytes behind its end that may be read: slices_room gives such memory, which

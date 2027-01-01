@@ -1010,8 +1010,8 @@ int slices_scan_best(slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices_ki
 #define FIND_BLOCKS  16
 /* shift: where the song is, less the sound that has come. born: how much sound had come when the scan that named it began */
 /* seen: the shift it was found at last. done: how much sound had come at the end of the last stretch it was laid on; sum,
- * stretches: what those added up to */
-typedef struct { uint32_t song; int64_t shift, seen, born, done; float like, sure, sum; int stretches; bool old; } find_song_t;
+ * stretches: what those added up to. wide: has it a wide print? 1, or -1; 0: not asked yet */
+typedef struct { uint32_t song; int64_t shift, seen, born, done; float like, sure, sum; int stretches; bool old; int8_t wide; } find_song_t;
 struct slices_find {
     slices_plan_t plan;
     slices_plan_t wide; slices_heard_t *big; uint8_t *rec; size_t big_rec;       /* the wide print, when there is one */
@@ -1155,6 +1155,13 @@ static float find_whole(slices_find_t *f, const find_song_t *s, slices_read_t re
     }
     return sum;
 }
+/* Some songs may have no wide print: they are asked for by their narrow one alone, and have that one's bar. As long as a song is kept it stays as it was */
+static slices_read_t find_wide(slices_find_t *f, find_song_t *s, slices_read_t wide, void *arg)
+{
+    if (!wide || !f->big) return NULL;
+    if (!s->wide) s->wide = wide(arg, s->song, 0, 0, f->rec) < 0 ? -1 : 1;
+    return s->wide > 0 ? wide : NULL;
+}
 /* What no wrong song that a scan named had after so many stretches, of 20,000, and an eighth more or better */
 static float find_bar(bool wide, int stretches) { return wide ? 6.0f + 6.0f * (float)stretches : 11.0f + 1.3f * (float)stretches; }
 /* Are these two one recording, where they are now? Their prints on each other, signs on signs, the last ten seconds */
@@ -1218,25 +1225,26 @@ int slices_find_now(slices_find_t *f, slices_read_t read, slices_read_t wide, vo
     /* Each song that a scan named, on the sound outside that scan's, stretch by stretch. Songs are let go as it goes on: one
      * that adds too little, as the right song does not once in a hundred, and one that has not come to the bar after
      * SLICES_LONG seconds; a scan may name them again. */
-    const bool both = wide && f->big;
     int best = -1;
     const int most = SLICES_LONG / SLICES_STRETCH; const int64_t stretch = (int64_t)SLICES_STRETCH * RATE;
     for (int i = 0; i < f->nkept; ) {
         find_song_t *s = &f->kept[i];
         float adds; bool ended = false, tried = false;
+        const slices_read_t big = find_wide(f, s, wide, arg);
+        const bool both = big != NULL;
         if (!s->stretches && !s->old) {
             /* the other end, once: the sound that came before the scan's, as far back as it is kept and as it helps this song */
             s->old = true;
             for (int64_t end = s->born - (int64_t)SLICES_SCAN * RATE; s->stretches < most - 2 && end >= stretch && f->fed - (end - stretch) <= (int64_t)(SLICES_LONG - 1) * RATE; end -= stretch) {
                 find_use(f, SLICES_STRETCH, f->fed - end);
-                if (!find_stretch(f, s, read, wide, arg, &adds) || adds < 1.5f) break;
+                if (!find_stretch(f, s, read, big, arg, &adds) || adds < 1.5f) break;
                 s->sum += adds; s->stretches++; tried = true;
             }
         }
         /* and on: what has come since the scan's, or since the last stretch */
         if (f->fed - s->done >= stretch && f->fed - s->born >= stretch) {
             find_use(f, SLICES_STRETCH, 0);
-            if (!find_stretch(f, s, read, wide, arg, &adds)) ended = true;
+            if (!find_stretch(f, s, read, big, arg, &adds)) ended = true;
             else { s->sum += adds; s->stretches++; s->done = f->fed; tried = true; }
         }
         const float bar = find_bar(both, s->stretches);
@@ -1253,11 +1261,14 @@ int slices_find_now(slices_find_t *f, slices_read_t read, slices_read_t wide, vo
      * is let go. One that keeps up may stay if the two are one recording: the caller says so, or their prints do where the
      * songs are now. What a room does to one recording it does to its copy: those two never part. Any other holds the
      * answer up, and is looked at again with the next sound. */
-    float mine = -1;
+    float mine[2] = { -1, -1 };                /* by the narrow prints, and by both: whichever the two songs have */
     for (int i = 0; i < f->nkept; i++) {
         if (i == best || f->kept[i].song == f->kept[best].song || f->kept[i].sure < 0.5f) continue;
-        if (mine < 0) mine = find_whole(f, &f->kept[best], read, wide, arg);
-        if (find_whole(f, &f->kept[i], read, wide, arg) < 0.5f * mine) {
+        const slices_read_t big = find_wide(f, &f->kept[best], wide, arg) ? find_wide(f, &f->kept[i], wide, arg) : NULL;
+        float *own = &mine[big != NULL];
+        if (*own < 0) *own = find_whole(f, &f->kept[best], read, big, arg);
+        if (find_whole(f, &f->kept[i], read, big, arg) < 0.5f * *own) {
+            mine[0] = mine[1] = -1;
             if (best == f->nkept - 1) best = i;
             f->kept[i--] = f->kept[--f->nkept];
             continue;

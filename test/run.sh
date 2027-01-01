@@ -23,6 +23,10 @@ if [ "$(uname)" = Darwin ]; then
     "$OUT/test_slices_apple"
 fi
 
+echo "== two songs: one recording or not, by their slices alone"
+$CC "$HERE/src/slices.c" "$HERE/src/slices_same.c" "$HERE/test/test_same.c" -o "$OUT/test_same" -lm
+"$OUT/test_same"
+
 echo "== the example: which of three songs a noisy clip is from"
 python3 -I - "$OUT" <<'P'
 import array, math, random, sys, wave

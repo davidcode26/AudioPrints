@@ -123,6 +123,8 @@ case SLICES_SEARCHING: break;
 
 `read_narrow` and `read_wide` are your functions: the search calls them when it wants some blocks of a song's print again. Without wide prints, give `(slices_plan_t){ 0 }` and `NULL`.
 
+**Two files, one recording?** Their prints alone can tell, without the sound (`src/slices_same.c`): `slices_outlines` first, a few microseconds a pair, then `slices_same`, about a millisecond. One may begin up to 15 seconds later than the other.
+
 [examples/which_song_slices.c](examples/which_song_slices.c) is all of that as a small program for WAV files of any rate; it also shows one way to bring sound to one channel at 8,000 samples a second:
 
 ```bash

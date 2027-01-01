@@ -70,6 +70,7 @@ static int find_wide(void *arg, uint32_t song, int first, int n, uint8_t *out)
     for (; got < n && first + got < l->nb[song]; got++) memcpy(out + l->W * (size_t)got, l->big[song] + l->W * (size_t)(first + got), l->W);
     return got;
 }
+static int find_some(void *arg, uint32_t song, int first, int n, uint8_t *out) { return song == 3 ? -1 : find_wide(arg, song, first, n, out); }
 static bool find_kin(void *arg, uint32_t a, uint32_t b) { const find_lib_t *l = arg; return l->kin && ((a == 3 && b == 5) || (a == 5 && b == 3)); }
 int main(void)
 {
@@ -246,8 +247,8 @@ int main(void)
             all[i] = malloc(sizeof(int16_t) * (size_t)N); lib.print[i] = malloc(R * (BLOCKS + 2)); lib.big[i] = malloc(W * (BLOCKS + 2)); CHECK(all[i] && lib.print[i] && lib.big[i]); song(700 + (unsigned)i, all[i], N);
             lib.nb[i] = print_of(plan, 0, 0, all[i], N, lib.print[i], 0); CHECK(print_of(wide, 0, 0, all[i], N, lib.big[i], 0) == lib.nb[i]);
         }
-        for (int drift = -1; drift <= 3; drift++) {                      /* 200 millionths slow, right, fast; and with the first scan late */
-            const int late = drift == 2 ? 24 : 0; const slices_read_t big = drift == 3 ? NULL : find_wide;    /* and without the wide print */
+        for (int drift = -1; drift <= 4; drift++) {                      /* 200 millionths slow, right, fast; and with the first scan late */
+            const int late = drift == 2 ? 24 : 0; const slices_read_t big = drift == 3 ? NULL : drift == 4 ? find_some : find_wide;    /* without the wide print; and with one of every song but the first that is played */
             const double step = 1 + (drift >= 2 ? 0 : drift) * 200e-6;
             slices_find_t *f = slices_find_create(plan, wide, SONGS);
             slices_hit_t hit;
@@ -285,7 +286,7 @@ int main(void)
                 CHECK(!(named >= 0 && sec < first) || now == SLICES_ON);         /* once named it stays on until it ends */
                 state = now;
             }
-            printf("%sclocks %+d millionths apart: named after %d s, followed for %d s to within %.0f ms; off %d s after it ended, the next song named %d s after it began\n", late ? "the first scan after 25 s, " : !big ? "without the wide print, " : "", drift >= 2 ? 0 : drift * 200, named, first - named, worst / 8, off, again);
+            printf("%sclocks %+d millionths apart: named after %d s, followed for %d s to within %.0f ms; off %d s after it ended, the next song named %d s after it began\n", late ? "the first scan after 25 s, " : !big ? "without the wide print, " : drift == 4 ? "only the other songs have a wide print, " : "", drift >= 2 ? 0 : drift * 200, named, first - named, worst / 8, off, again);
             CHECK(named >= 0 && named <= 25 && (!late || named == late + 1) && worst <= 2 * plan.every && off >= 0 && off <= SLICES_NEW_SECONDS + SLICES_CHANGED_SECONDS + 2 && again >= 0 && state == SLICES_ON);
             slices_find_destroy(f);
         }
