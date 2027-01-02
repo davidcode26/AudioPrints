@@ -37,7 +37,7 @@ What the microphone hears is never reduced like that. Every place of it is kept 
 ## How a song is found
 
 1. **A scan, while no song is on.** With the last 10 s heard, the library's 20 Hz prints are gone through in layers: block 0 of every song, then block 1, and so on. Two seconds of each block are laid on every place of what was heard, signs on signs; its best places are then tried with the whole block and its neighbours. No block is read twice and nothing is sought on the card. The scan names up to 12 songs, each with a place.
-2. **Those songs are laid on the sound that follows,** in stretches of 5 s, at their place and up to half a second either side. A stretch that is aligned adds; one where the song fits better elsewhere takes away. A stretch that adds is laid on in the 160 Hz print as well, when there is one.
+2. **Those songs are laid on the sound that follows,** in stretches of 5 s, at their place and up to half a second either side. A stretch that is aligned adds; one where the song fits better elsewhere takes away. A stretch that adds is laid on in the 160 Hz print as well, when there is one. When there is none, the 10 s of the scan count, too, but for less: the scan picked the songs that fit them.
 3. **A song is named when it has added up to what no wrong song had,** and no other song still stands halfway there, unless the two are one recording.
 4. **Then it is on, and followed without a scan.** The last 10 s are laid on it near where it should be, and where it is found is where it is looked for next. A refrain or a loop comes more than once, so at first all that was heard, up to 30 s, is laid on the whole song, and every place that isn't clearly behind the best one stays: `slices_find_places` tells them until one is left. That is looked up again every 15 s, and sooner when the song no longer fits where it was.
 5. **It is off** when it has ended, when nothing has fitted for 15 s, or sooner when another song has begun: when the newest 4 s alone haven't fitted for 5 s, if the song had been heard well. A song that is hardly heard is given the longer time.
@@ -99,13 +99,26 @@ Slices took the place of the [tones prints](#the-older-prints-are-deprecated) in
 | | A song of 4 minutes | 50,000 such songs |
 |---|---|---|
 | Tones, the whole print: there is no naming a song without it | 9.0 KB | 450 MB |
-| Slices, the 20 Hz print alone: enough to name a song, after a little more listening | **1.3 KB** | **65 MB** |
+| Slices, the 20 Hz print alone: [enough to name a song](#the-20-hz-print-alone) | **1.3 KB** | **65 MB** |
 | Slices, both prints, as compared above | 11.0 KB | 550 MB |
 | Slices, both prints, the wide one thinned to every 4th sample (not compared above) | 3.8 KB | 190 MB |
 
 To pick the songs worth reading whole, the tones prints also keep a rough print of 0.75 KB a song in memory. Slices have no rough print: a scan goes through the 20 Hz prints themselves, from the card or, where there is room, from memory.
 
 Everything in this comparison was computed, on a Mac that had every answer at once: no real room, microphone or board. 240 songs are a small library, and in a larger one wrong names are likelier.
+
+### The 20 Hz print alone
+
+Since January 2027 the search names songs nearly as well without the 160 Hz prints, and Tape Deck does without them. Both ways were given the same sound and the same scans of a real library of 39,198 songs: 36 of its songs that the rules weren't chosen with, 42 s from a random place, in each of 12 rooms, from no noise to four times as loud as the music.
+
+| | 20 Hz alone | Both prints |
+|---|---|---|
+| Named within 16 s / 21 s / 26 s | 37 / 47 / 52 % | **44 / 50 / 55 %** |
+| Named within 42 s, of 432 sessions | 66.0 % | 66.9 % |
+| Another song named | 0 | 0 |
+| The song taken out of the library, and another one named, of 425 | 1 | 1 |
+| A song of 4 minutes | **1.3 KB** | 11.0 KB |
+| Memory for what is heard | **0.9 MB** | 1.8 MB |
 
 **Limits that are part of the design:**
 
@@ -159,7 +172,7 @@ case SLICES_SEARCHING: break;
 }
 ```
 
-`read_narrow` and `read_wide` are your functions: the search calls them when it wants some blocks of a song's print again. Without wide prints, give `(slices_plan_t){ 0 }` and `NULL`.
+`read_narrow` and `read_wide` are your functions: the search calls them when it wants some blocks of a song's print again. Without wide prints, which are hardly missed, give `(slices_plan_t){ 0 }` and `NULL`.
 
 **Two files, one recording?** Their prints alone can tell, without the sound (`src/slices_same.c`): `slices_outlines` first, a few microseconds a pair, then `slices_same`, about a millisecond. The 20 Hz prints are enough for it. One may begin up to 15 seconds later than the other.
 

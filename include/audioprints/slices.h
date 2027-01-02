@@ -164,7 +164,8 @@ int    slices_scan_best(slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices
  * on the sound outside that scan's, in stretches of SLICES_STRETCH seconds: at its place, and up to half a second either side
  * of it. A stretch that is aligned adds, one where the song fits better elsewhere takes away: stretches of the song that is on
  * all lie at one place, to a sample of the slice (50 ms), and a held note or a loop that other songs share lies anywhere. A
- * stretch that adds is laid on in the wide print as well, when there is one: other slices, and samples 6 ms apart. The sound
+ * stretch that adds is laid on in the wide print as well, when there is one: other slices, and samples 6 ms apart. Without one the
+ * scan's own sound counts a little, too, and a song is named nearly as often and as soon. The sound
  * that came before the scan's counts too, as far back as it is kept and helps the song. Songs are let go as the listening
  * goes on, as the first kind of print's search does it. A song is named when it has added up to what no wrong song had (of
  * 20,000 that scans named, with the song that was on in the library and without), and no other song still stands halfway

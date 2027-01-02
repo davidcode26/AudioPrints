@@ -1052,9 +1052,9 @@ int slices_scan_best(slices_scan_t *sc, slices_hit_t out[SLICES_BEST], slices_ki
 #define FIND_BLOCKS  16
 /* shift: where the song is, less the sound that has come. born: how much sound had come when the scan that named it began */
 /* seen: the shift it was found at last. done: how much sound had come at the end of the last stretch it was laid on; sum,
- * stretches: what those added up to. wide: has it a wide print? 1, or -1; 0: not asked yet */
+ * stretches: what those added up to; first: what the scan's own sound counts for. wide: has it a wide print? 1, or -1; 0: not asked yet */
 /* from: the sound that counts for it began there */
-typedef struct { uint32_t song; int64_t shift, seen, born, done, from; float like, sure, sum; int stretches; bool old; int8_t wide; } find_song_t;
+typedef struct { uint32_t song; int64_t shift, seen, born, done, from; float like, sure, sum, first; int stretches; bool old; int8_t wide; } find_song_t;
 struct slices_find {
     slices_plan_t plan;
     slices_plan_t wide; slices_heard_t *big; uint8_t *rec; size_t big_rec;       /* the wide print, when there is one */
@@ -1212,8 +1212,23 @@ static slices_read_t find_wide(slices_find_t *f, find_song_t *s, slices_read_t w
     if (!s->wide) s->wide = wide(arg, s->song, 0, 0, f->rec) < 0 ? -1 : 1;
     return s->wide > 0 ? wide : NULL;
 }
-/* What no wrong song that a scan named had after so many stretches, of 20,000, and an eighth more or better */
-static float find_bar(bool wide, int stretches) { return wide ? 6.0f + 6.0f * (float)stretches : 11.0f + 1.3f * (float)stretches; }
+/* With the wide print, what no wrong song that a scan named had after so many stretches, of 20,000, and an eighth more or better. By the narrow one alone,
+ * with what find_first says: of 78,501 wrong songs of a library of 39,198 six came to it in 996 clips, and seven to the bar with the wide print */
+static float find_bar(bool wide, int stretches) { return wide ? 6.0f + 6.0f * (float)stretches : 11.0f + (float)stretches; }
+/* A song without a wide print: the sound that the scan named it by says something, too. Less than other sound does, since of all songs the scan picks those
+ * that fit it: a wrong one adds 5 in its two stretches, one in 100 adds 11, the right one 12 at noise as loud as the music and 19 without any. With that the
+ * narrow print alone names a song as soon as both do, and nearly as often */
+static float find_first(slices_find_t *f, const find_song_t *s, slices_read_t read, void *arg)
+{
+    const int64_t stretch = (int64_t)SLICES_STRETCH * RATE;
+    find_song_t copy = *s;
+    float sum = 0, adds;
+    for (int i = 0; i < SLICES_SCAN / SLICES_STRETCH; i++) {
+        find_use(f, SLICES_STRETCH, f->fed - (s->born - i * stretch));
+        if (find_stretch(f, &copy, read, NULL, arg, &adds)) sum += adds;
+    }
+    return sum > 8 ? 0.85f * (sum - 8) : 0;
+}
 /* Where in the song that is on can this be? A refrain, a loop or a beat comes more than once, and ten seconds of it fit as well elsewhere, so the song
  * is laid on everywhere with what was heard of it, up to SLICES_LONG seconds, and every place stays that isn't clearly behind the best one.
  * How far behind the right one can be, of 189 clips of 63 songs under noise half as loud: never below 0.42 of the best one after 10 s, 0.61
@@ -1368,6 +1383,7 @@ int slices_find_now(slices_find_t *f, slices_read_t read, slices_read_t wide, vo
         if (!s->stretches && !s->old) {
             /* the other end, once: the sound that came before the scan's, as far back as it is kept and as it helps this song */
             s->old = true;
+            if (!both) s->first = find_first(f, s, read, arg);
             for (int64_t end = s->born - (int64_t)SLICES_SCAN * RATE; s->stretches < most - 2 && end >= stretch && f->fed - (end - stretch) <= (int64_t)(SLICES_LONG - 1) * RATE; end -= stretch) {
                 find_use(f, SLICES_STRETCH, f->fed - end);
                 if (!find_stretch(f, s, read, big, arg, &adds) || adds < 1.5f) break;
@@ -1380,9 +1396,9 @@ int slices_find_now(slices_find_t *f, slices_read_t read, slices_read_t wide, vo
             if (!find_stretch(f, s, read, big, arg, &adds)) ended = true;
             else { s->sum += adds; s->stretches++; s->done = f->fed; tried = true; }
         }
-        const float bar = find_bar(both, s->stretches);
-        if (ended || (tried && s->stretches >= 2 && (s->sum < 0.75f * (float)s->stretches || (s->stretches >= most && s->sum < bar)))) { *s = f->kept[--f->nkept]; continue; }
-        if (tried) s->sure = s->stretches < (both ? 1 : 2) ? 0 : s->sum / bar;
+        const float bar = find_bar(both, s->stretches), has = s->sum + s->first;
+        if (ended || (tried && s->stretches >= 2 && (s->sum < 0.75f * (float)s->stretches || (s->stretches >= most && has < bar)))) { *s = f->kept[--f->nkept]; continue; }
+        if (tried) s->sure = s->stretches ? has / bar : 0;
         i++;
     }
     for (int i = 0; i < f->nkept; i++) if (best < 0 || f->kept[i].sure > f->kept[best].sure || (f->kept[i].sure == f->kept[best].sure && f->kept[i].like > f->kept[best].like)) best = i;
