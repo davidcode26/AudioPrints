@@ -5,8 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef AUDIOPRINTS_ACCELERATE
-#include <Accelerate/Accelerate.h>
+#if defined(__ARM_NEON) && !defined(AUDIOPRINTS_PLAIN)
+#include <arm_neon.h>
+#define NEON                                 /* ARM's SIMD, for what is whole numbers: the sums below, and a scan */
 #endif
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
@@ -19,6 +20,25 @@
 #define HEAD    16                           /* bits before a record's samples: four that are 0, and the middle in 12 */
 #define AROUND  20000                        /* samples before and after a block that its slice is chosen with: 2.5 s */
 #define TRIED   16                           /* places of a block that are tried */
+
+/* ---- lanes ----
+ *
+ * Making a print does the same steps with many numbers that have nothing to do with each other: a sample of every slice, then the next; a place that is
+ * tried, then the next. So each step is done with LANES of them at once. They are written once, for any number of lanes, with what gcc and clang have for
+ * it on every processor; the arithmetic is the same and in the same order, so the prints are, too. The chip's SIMD knows no such numbers: one lane. */
+#if defined(ESP_PLATFORM) || defined(AUDIOPRINTS_PLAIN) || !defined(__GNUC__)
+#define LANES 1
+typedef float num_t;
+#define LANE(x, l) (x)
+static inline num_t where(num_t a, num_t b, num_t v, num_t w) { return a > b ? v : w; }
+#else
+#define LANES 4
+typedef float num_t __attribute__((vector_size(4 * LANES)));
+typedef int32_t yes_t __attribute__((vector_size(4 * LANES)));
+#define LANE(x, l) ((x)[l])
+static inline num_t where(num_t a, num_t b, num_t v, num_t w) { const yes_t is = (yes_t)(a > b); return (num_t)(((yes_t)v & is) | ((yes_t)w & ~is)); }      /* lane by lane: v where a > b, else w */
+#endif
+static inline num_t all(float x) { return x - (num_t){ 0 }; }
 
 /* ---- plans ---- */
 
@@ -158,7 +178,18 @@ static int64_t sum16(const int16_t *a, const int16_t *b, int n)
 #if defined(ESP_PLATFORM) && SOC_CPU_HAS_PIE
     if (n >= 32 && simd()) { const int most = n / 16; return sum16_simd(a, b, most) + sum16_plain(a + 16 * most, b + 16 * most, n - 16 * most); }
 #endif
+#ifdef NEON
+    int64x2_t s = vdupq_n_s64(0), t = s;
+    int i = 0;
+    for (; i + 16 <= n; i += 16) {
+        const int16x8_t a0 = vld1q_s16(a + i), b0 = vld1q_s16(b + i), a1 = vld1q_s16(a + i + 8), b1 = vld1q_s16(b + i + 8);
+        s = vpadalq_s32(vpadalq_s32(s, vmull_s16(vget_low_s16(a0), vget_low_s16(b0))), vmull_high_s16(a0, b0));
+        t = vpadalq_s32(vpadalq_s32(t, vmull_s16(vget_low_s16(a1), vget_low_s16(b1))), vmull_high_s16(a1, b1));
+    }
+    return vaddvq_s64(vaddq_s64(s, t)) + sum16_plain(a + i, b + i, n - i);
+#else
     return sum16_plain(a, b, n);
+#endif
 }
 /* The same where either of the two may be the one at such an address */
 static int64_t sums(const int16_t *a, const int16_t *b, int n)
@@ -174,11 +205,7 @@ int slices_sums(void)
 #if defined(ESP_PLATFORM) && SOC_CPU_HAS_PIE
     if (simd()) return 2;
 #endif
-#ifdef AUDIOPRINTS_ACCELERATE
-    return 1;
-#else
-    return 0;
-#endif
+    return LANES > 1;
 }
 
 /* ---- every place at once ----
@@ -193,80 +220,17 @@ int slices_sums(void)
  *     sum over i of  h[i] x[i] e^(-2 pi j hz (at + i) / RATE)
  */
 typedef struct { float re, im; } cpx_t;
-#ifdef AUDIOPRINTS_ACCELERATE
-/* Apple's spectrum takes no 400, 200 or 1600, but a fifth of each: five of those, of every fifth number, and one step puts them
- * together, each spectrum turned to its place. NULL in dft: a fifth is no size of Apple's either (50). */
-typedef struct {
-    vDSP_DFT_Setup dft;
-    int n, m;
-    float *g, *y, *w, *o;                    /* every fifth number; the five spectra; the turns; what comes out: real parts, then imaginary */
-} apple_t;
-static void apple_free(apple_t *a) { if (a->dft) vDSP_DFT_DestroySetup(a->dft); free(a->g); free(a->y); free(a->w); free(a->o); memset(a, 0, sizeof *a); }
-static bool apple_make(apple_t *a, int n)
-{
-    memset(a, 0, sizeof *a);
-    if (n % 5) return false;
-    a->n = n; a->m = n / 5;
-    a->dft = vDSP_DFT_zop_CreateSetup(NULL, (vDSP_Length)a->m, vDSP_DFT_FORWARD);
-    if (!a->dft) return false;
-    a->g = malloc(sizeof(float) * 2 * (size_t)a->m); a->y = malloc(sizeof(float) * 2 * (size_t)n);
-    a->w = malloc(sizeof(float) * 8 * (size_t)n); a->o = malloc(sizeof(float) * 2 * (size_t)n);
-    if (!a->g || !a->y || !a->w || !a->o) { apple_free(a); return false; }
-    for (int q = 1; q < 5; q++)
-        for (int c = 0; c < n; c++) {
-            const double x = 2 * M_PI * (double)((long)q * c % n) / n;
-            a->w[(size_t)(q - 1) * 2 * n + c] = (float)cos(x); a->w[(size_t)(q - 1) * 2 * n + n + c] = (float)-sin(x);
-        }
-    return true;
-}
-/* The first `bins` of the spectrum of n numbers, every `apart`-th of re and of im, into a->o and a->o + n */
-static void apple_run(apple_t *a, const float *re, const float *im, int apart, int bins)
-{
-    const int n = a->n, m = a->m;
-    for (int q = 0; q < 5; q++) {
-        for (int j = 0; j < m; j++) { a->g[j] = re[(q + 5 * j) * apart]; a->g[m + j] = im[(q + 5 * j) * apart]; }
-        vDSP_DFT_Execute(a->dft, a->g, a->g + m, a->y + q * m, a->y + n + q * m);
-    }
-    const float *restrict w = a->w;
-    for (int at = 0; at < bins; at += m) {
-        const int len = bins - at < m ? bins - at : m;
-        float *restrict outr = a->o + at, *restrict outi = a->o + n + at;
-        const float *restrict yr = a->y, *restrict yi = a->y + n;
-        const float *restrict w1r = w + at, *restrict w1i = w + n + at, *restrict w2r = w + 2 * n + at, *restrict w2i = w + 3 * n + at;
-        const float *restrict w3r = w + 4 * n + at, *restrict w3i = w + 5 * n + at, *restrict w4r = w + 6 * n + at, *restrict w4i = w + 7 * n + at;
-        for (int k = 0; k < len; k++) {                      /* in this order, as Apple's sum of products did it: the prints stay the same */
-            float sr = yr[k], si = yi[k];
-            sr += yr[m + k] * w1r[k] - yi[m + k] * w1i[k]; si += yr[m + k] * w1i[k] + yi[m + k] * w1r[k];
-            sr += yr[2 * m + k] * w2r[k] - yi[2 * m + k] * w2i[k]; si += yr[2 * m + k] * w2i[k] + yi[2 * m + k] * w2r[k];
-            sr += yr[3 * m + k] * w3r[k] - yi[3 * m + k] * w3i[k]; si += yr[3 * m + k] * w3i[k] + yi[3 * m + k] * w3r[k];
-            sr += yr[4 * m + k] * w4r[k] - yi[4 * m + k] * w4i[k]; si += yr[4 * m + k] * w4i[k] + yi[4 * m + k] * w4r[k];
-            outr[k] = sr; outi[k] = si;
-        }
-    }
-}
-#endif
+typedef struct { num_t re, im; } cpxs_t;                     /* LANES of them */
 typedef struct {
     int every, taps, low, chans;             /* low: the middle of the lowest slice */
     float *hc, *hs;                          /* the low-pass turned to it */
     float *turn;                             /* a turn in RATE steps */
-    cpx_t *tw, *in, *out;                    /* a turn in every steps; what is folded, and its spectrum */
-    float *f;                                /* the sound as such numbers, for Apple's sums */
-#ifdef AUDIOPRINTS_ACCELERATE
-    /* Where Apple's spectrum does not go (50) the slices that are wanted are few, and each is one sum over all the numbers:
-     * a table times them. */
-    apple_t fast;
-    float *wr, *wi;                          /* the low-pass times the sound; then what is folded, real and imaginary */
-    float *mat, *o;                          /* the table, and what it makes: the real parts of the slices, then the imaginary */
-#endif
+    cpx_t *tw; cpxs_t *in, *out;             /* a turn in every steps; what is folded, and its spectrum */
 } bank_t;
 
 static void bank_free(bank_t *b)
 {
-#ifdef AUDIOPRINTS_ACCELERATE
-    apple_free(&b->fast);
-    free(b->wr); free(b->wi); free(b->mat); free(b->o);
-#endif
-    free(b->hc); free(b->hs); free(b->turn); free(b->tw); free(b->in); free(b->out); free(b->f); memset(b, 0, sizeof *b);
+    free(b->hc); free(b->hs); free(b->turn); free(b->tw); free(b->in); free(b->out); memset(b, 0, sizeof *b);
 }
 /* The places are the same for everybody: side by side from SLICES_LOW up. False: no memory */
 static bool bank_make(bank_t *b, int every)
@@ -275,9 +239,8 @@ static bool bank_make(bank_t *b, int every)
     memset(b, 0, sizeof *b);
     b->every = every; b->taps = taps; b->low = SLICES_LOW + wide / 2; b->chans = (SLICES_HIGH - SLICES_LOW) / wide;
     b->hc = inside(sizeof(float) * (size_t)taps); b->hs = inside(sizeof(float) * (size_t)taps); b->turn = malloc(sizeof(float) * RATE);
-    b->tw = inside(sizeof(cpx_t) * (size_t)every); b->in = inside(sizeof(cpx_t) * (size_t)every); b->out = inside(sizeof(cpx_t) * (size_t)every);
-    b->f = inside(sizeof(float) * (size_t)taps);
-    if (!b->hc || !b->hs || !b->turn || !b->tw || !b->in || !b->out || !b->f) { bank_free(b); return false; }
+    b->tw = inside(sizeof(cpx_t) * (size_t)every); b->in = inside(sizeof(cpxs_t) * (size_t)every); b->out = inside(sizeof(cpxs_t) * (size_t)every);
+    if (!b->hc || !b->hs || !b->turn || !b->tw || !b->in || !b->out) { bank_free(b); return false; }
     for (int i = 0; i < RATE; i++) b->turn[i] = (float)cos(2 * M_PI * i / RATE);
     for (int i = 0; i < every; i++) b->tw[i] = (cpx_t){ (float)cos(2 * M_PI * i / every), (float)-sin(2 * M_PI * i / every) };
     double sum = 0;
@@ -293,100 +256,75 @@ static bool bank_make(bank_t *b, int every)
         b->hc[k] = h * b->turn[ph]; b->hs[k] = h * b->turn[(ph + 3 * RATE / 4) % RATE];      /* the sine: a quarter turn behind */
         ph = (ph + (unsigned)b->low) % RATE;
     }
-#ifdef AUDIOPRINTS_ACCELERATE
-    const int L = every, C = b->chans;
-    b->wr = malloc(sizeof(float) * (size_t)taps); b->wi = malloc(sizeof(float) * (size_t)taps);
-    if (!b->wr || !b->wi) { bank_free(b); return false; }
-    if (!apple_make(&b->fast, L)) {
-        b->mat = malloc(sizeof(float) * 4 * (size_t)C * (size_t)L); b->o = malloc(sizeof(float) * 2 * (size_t)C);
-        if (!b->mat || !b->o) { bank_free(b); return false; }
-        for (int c = 0; c < C; c++)
-            for (int k = 0; k < L; k++) {
-                const cpx_t w = b->tw[(int)((long)c * k % L)];
-                b->mat[(size_t)c * 2 * L + k] = w.re; b->mat[(size_t)c * 2 * L + L + k] = -w.im;
-                b->mat[(size_t)(C + c) * 2 * L + k] = w.im; b->mat[(size_t)(C + c) * 2 * L + L + k] = w.re;
-            }
-    }
-#endif
     return true;
 }
 /* The spectrum of n numbers, every `step`-th of in: n is a product of 2s and 5s (400, 50, 200, 1600).
  * tw: a turn in `all` steps, which n divides */
-static void spectrum(const cpx_t *tw, int all, const cpx_t *in, cpx_t *out, int n, int step)
+static void spectrum(const cpx_t *tw, int all, const cpxs_t *in, cpxs_t *out, int n, int step)
 {
     const int p = n & 1 ? 5 : 2, m = n / p, turn = all / n;
     if (m == 1) for (int q = 0; q < p; q++) out[q] = in[q * step];
     else for (int q = 0; q < p; q++) spectrum(tw, all, in + q * step, out + q * m, m, step * p);
     if (p == 2) {
         for (int k = 0, at = 0; k < m; k++, at += turn) {
-            const cpx_t w = tw[at], a = out[k], b = out[m + k];
-            const float re = b.re * w.re - b.im * w.im, im = b.re * w.im + b.im * w.re;
-            out[k] = (cpx_t){ a.re + re, a.im + im }; out[m + k] = (cpx_t){ a.re - re, a.im - im };
+            const cpx_t w = tw[at]; const cpxs_t a = out[k], b = out[m + k];
+            const num_t re = b.re * w.re - b.im * w.im, im = b.re * w.im + b.im * w.re;
+            out[k] = (cpxs_t){ a.re + re, a.im + im }; out[m + k] = (cpxs_t){ a.re - re, a.im - im };
         }
         return;
     }
     /* five at a time: each turned to its place, then the five-cornered sums, which are the same numbers for all */
     static const float C1 = 0.30901699f, C2 = -0.80901699f, S1 = 0.95105652f, S2 = 0.58778525f;
-    cpx_t *o0 = out, *o1 = out + m, *o2 = out + 2 * m, *o3 = out + 3 * m, *o4 = out + 4 * m;
+    cpxs_t *o0 = out, *o1 = out + m, *o2 = out + 2 * m, *o3 = out + 3 * m, *o4 = out + 4 * m;
     for (int k = 0, at = 0; k < m; k++, at += turn) {
         const cpx_t w1 = tw[at], w2 = tw[2 * at], w3 = tw[3 * at], w4 = tw[4 * at];      /* 4 * at < all: k < n / 5 */
-        const cpx_t a0 = o0[k];
-        const cpx_t a1 = { o1[k].re * w1.re - o1[k].im * w1.im, o1[k].re * w1.im + o1[k].im * w1.re };
-        const cpx_t a2 = { o2[k].re * w2.re - o2[k].im * w2.im, o2[k].re * w2.im + o2[k].im * w2.re };
-        const cpx_t a3 = { o3[k].re * w3.re - o3[k].im * w3.im, o3[k].re * w3.im + o3[k].im * w3.re };
-        const cpx_t a4 = { o4[k].re * w4.re - o4[k].im * w4.im, o4[k].re * w4.im + o4[k].im * w4.re };
-        const cpx_t s1 = { a1.re + a4.re, a1.im + a4.im }, d1 = { a1.re - a4.re, a1.im - a4.im };
-        const cpx_t s2 = { a2.re + a3.re, a2.im + a3.im }, d2 = { a2.re - a3.re, a2.im - a3.im };
-        const cpx_t e1 = { a0.re + C1 * s1.re + C2 * s2.re, a0.im + C1 * s1.im + C2 * s2.im }, f1 = { S1 * d1.im + S2 * d2.im, -(S1 * d1.re + S2 * d2.re) };
-        const cpx_t e2 = { a0.re + C2 * s1.re + C1 * s2.re, a0.im + C2 * s1.im + C1 * s2.im }, f2 = { S2 * d1.im - S1 * d2.im, -(S2 * d1.re - S1 * d2.re) };
-        o0[k] = (cpx_t){ a0.re + s1.re + s2.re, a0.im + s1.im + s2.im };
-        o1[k] = (cpx_t){ e1.re + f1.re, e1.im + f1.im }; o4[k] = (cpx_t){ e1.re - f1.re, e1.im - f1.im };
-        o2[k] = (cpx_t){ e2.re + f2.re, e2.im + f2.im }; o3[k] = (cpx_t){ e2.re - f2.re, e2.im - f2.im };
+        const cpxs_t a0 = o0[k];
+        const cpxs_t a1 = { o1[k].re * w1.re - o1[k].im * w1.im, o1[k].re * w1.im + o1[k].im * w1.re };
+        const cpxs_t a2 = { o2[k].re * w2.re - o2[k].im * w2.im, o2[k].re * w2.im + o2[k].im * w2.re };
+        const cpxs_t a3 = { o3[k].re * w3.re - o3[k].im * w3.im, o3[k].re * w3.im + o3[k].im * w3.re };
+        const cpxs_t a4 = { o4[k].re * w4.re - o4[k].im * w4.im, o4[k].re * w4.im + o4[k].im * w4.re };
+        const cpxs_t s1 = { a1.re + a4.re, a1.im + a4.im }, d1 = { a1.re - a4.re, a1.im - a4.im };
+        const cpxs_t s2 = { a2.re + a3.re, a2.im + a3.im }, d2 = { a2.re - a3.re, a2.im - a3.im };
+        const cpxs_t e1 = { a0.re + C1 * s1.re + C2 * s2.re, a0.im + C1 * s1.im + C2 * s2.im }, f1 = { S1 * d1.im + S2 * d2.im, -(S1 * d1.re + S2 * d2.re) };
+        const cpxs_t e2 = { a0.re + C2 * s1.re + C1 * s2.re, a0.im + C2 * s1.im + C1 * s2.im }, f2 = { S2 * d1.im - S1 * d2.im, -(S2 * d1.re - S1 * d2.re) };
+        o0[k] = (cpxs_t){ a0.re + s1.re + s2.re, a0.im + s1.im + s2.im };
+        o1[k] = (cpxs_t){ e1.re + f1.re, e1.im + f1.im }; o4[k] = (cpxs_t){ e1.re - f1.re, e1.im - f1.im };
+        o2[k] = (cpxs_t){ e2.re + f2.re, e2.im + f2.im }; o3[k] = (cpxs_t){ e2.re - f2.re, e2.im - f2.im };
     }
 }
-/* One sample of every slice, from the taps samples of sound at x, the first of which is sample `at` of all (as far as RATE
- * divides it). Slice c goes to re[c * apart], im[c * apart]. */
-static void bank_run(bank_t *b, const int16_t *x, unsigned at, float *re, float *im, size_t apart)
+/* `made` samples of every slice, LANES at most: the first from the taps samples of sound at x, the first of which is sample `at` of all (as far as RATE
+ * divides it), each other from the sound `every` samples on. Slice c goes to re[c * apart], im[c * apart] and those behind them. */
+static void bank_run(bank_t *b, const int16_t *x, unsigned at, int made, float *re, float *im, size_t apart)
 {
-    const int L = b->every, wide = RATE / L;
-#ifdef AUDIOPRINTS_ACCELERATE
-    const int C = b->chans;
-    const float *o = b->o;
-    int on = C;
-    vDSP_vflt16(x, 1, b->f, 1, (vDSP_Length)b->taps);
-    /* folded: the low-pass is 8 rows of L and one more. The imaginary part is the other way round; in the table it lies behind the real one */
-    vDSP_vmul(b->f, 1, b->hc, 1, b->wr, 1, (vDSP_Length)b->taps);
-    for (int j = 1; j < 8; j++) vDSP_vadd(b->wr, 1, b->wr + j * L, 1, b->wr, 1, (vDSP_Length)L);
-    b->wr[0] += b->wr[8 * L];
-    vDSP_vmul(b->f, 1, b->hs, 1, b->wi, 1, (vDSP_Length)b->taps);
-    for (int j = 1; j < 8; j++) vDSP_vadd(b->wi, 1, b->wi + j * L, 1, b->wi, 1, (vDSP_Length)L);
-    b->wi[0] += b->wi[8 * L];
-    if (b->mat) {
-        vDSP_vneg(b->wi, 1, b->wr + L, 1, (vDSP_Length)L);
-        vDSP_mmul(b->mat, 1, b->wr, 1, b->o, 1, (vDSP_Length)(2 * C), 1, (vDSP_Length)(2 * L));
-    } else {
-        vDSP_vneg(b->wi, 1, b->wi, 1, (vDSP_Length)L);
-        apple_run(&b->fast, b->wr, b->wi, 1, C);
-        o = b->fast.o; on = L;
-    }
-    for (int c = 0; c < C; c++) {
-        const unsigned ph = (unsigned)((uint64_t)at * (unsigned)(b->low + c * wide) % RATE);
-        const float c0 = b->turn[ph], s0 = b->turn[(ph + 3 * RATE / 4) % RATE];
-        re[c * apart] = c0 * o[c] + s0 * o[on + c]; im[c * apart] = c0 * o[on + c] - s0 * o[c];
-    }
-#else
+    const int L = b->every;
+#if LANES == 1
+    (void)made;
     for (int r = 0; r < L; r++) {
         float a = 0, s = 0;
         for (int i = r; i < b->taps; i += L) { a += b->hc[i] * x[i]; s += b->hs[i] * x[i]; }
-        b->in[r] = (cpx_t){ a, -s };
+        b->in[r] = (cpxs_t){ a, -s };
     }
-    spectrum(b->tw, L, b->in, b->out, L, 1);
-    for (int c = 0; c < b->chans; c++) {
-        const unsigned ph = (unsigned)((uint64_t)at * (unsigned)(b->low + c * wide) % RATE);
-        const float c0 = b->turn[ph], s0 = b->turn[(ph + 3 * RATE / 4) % RATE];
-        re[c * apart] = c0 * b->out[c].re + s0 * b->out[c].im; im[c * apart] = c0 * b->out[c].im - s0 * b->out[c].re;
+#else
+    for (int l = 0; l < LANES; l++) {        /* row by row of the low-pass: eight of L, and one tap more */
+        const int16_t *y = x + (l < made ? l : 0) * L;
+        float a[RATE / SLICES_SCAN_WIDTH] = { 0 }, s[RATE / SLICES_SCAN_WIDTH] = { 0 };
+        for (int j = 0; j < 8 * L; j += L) for (int r = 0; r < L; r++) { const float v = y[j + r]; a[r] += b->hc[j + r] * v; s[r] += b->hs[j + r] * v; }
+        a[0] += b->hc[8 * L] * y[8 * L]; s[0] += b->hs[8 * L] * y[8 * L];
+        for (int r = 0; r < L; r++) { b->in[r].re[l] = a[r]; b->in[r].im[l] = -s[r]; }
     }
 #endif
+    spectrum(b->tw, L, b->in, b->out, L, 1);
+    /* Back by as much as the sound has gone on. `at` is a whole number of samples of a slice, in which the middles of all slices, a width apart, turn as far */
+    num_t c0 = all(0), s0 = all(0);
+    for (int l = 0; l < LANES; l++) {
+        const unsigned ph = (unsigned)((uint64_t)(at + (unsigned)(l * L)) * (unsigned)b->low % RATE);
+        LANE(c0, l) = b->turn[ph]; LANE(s0, l) = b->turn[(ph + 3 * RATE / 4) % RATE];
+    }
+    for (int c = 0; c < b->chans; c++) {
+        const num_t zr = c0 * b->out[c].re + s0 * b->out[c].im, zi = c0 * b->out[c].im - s0 * b->out[c].re;
+        if (made == LANES) { memcpy(re + (size_t)c * apart, &zr, sizeof zr); memcpy(im + (size_t)c * apart, &zi, sizeof zi); }
+        else for (int l = 0; l < made; l++) { re[(size_t)c * apart + (size_t)l] = LANE(zr, l); im[(size_t)c * apart + (size_t)l] = LANE(zi, l); }
+    }
 }
 
 /* Sound as it comes, in pieces of any length: the samples that a slice's next sample still needs are kept here, so nobody has
@@ -397,7 +335,7 @@ static bool stream_make(stream_t *s, int every)
 {
     memset(s, 0, sizeof *s);
     if (!bank_make(&s->bank, every)) return false;
-    s->held = room(sizeof(int16_t) * (size_t)s->bank.taps);
+    s->held = room(sizeof(int16_t) * (size_t)(s->bank.taps + (LANES - 1) * every));
     if (!s->held) { bank_free(&s->bank); return false; }
     return true;
 }
@@ -408,19 +346,22 @@ static void stream_start(stream_t *s)
     memset(s->held, 0, sizeof(int16_t) * (size_t)before);
     s->have = before; s->at = (uint64_t)(RATE - before % RATE);
 }
-/* Takes sound until a sample of every slice is made: true, and pcm and n are what is left. False: all was taken. */
-static bool stream_next(stream_t *s, const int16_t **pcm, size_t *n, float *re, float *im, size_t apart)
+/* Takes sound until samples of every slice are made, and says how many: `most` at most, which is one or more. pcm and n are what is left. 0: all was taken.
+ * patient: nobody waits for them, so sound is held until there is enough for LANES, or for `most` */
+static int stream_next(stream_t *s, const int16_t **pcm, size_t *n, float *re, float *im, size_t apart, int most, bool patient)
 {
     const int taps = s->bank.taps, every = s->bank.every;
-    size_t take = (size_t)(taps - s->have);
+    if (most > LANES) most = LANES;
+    size_t take = (size_t)(taps + (most - 1) * every - s->have);
     if (take > *n) take = *n;
     memcpy(s->held + s->have, *pcm, sizeof(int16_t) * take);
     s->have += (int)take; *pcm += take; *n -= take;
-    if (s->have < taps) return false;
-    bank_run(&s->bank, s->held, (unsigned)(s->at % RATE), re, im, apart);
-    memmove(s->held, s->held + every, sizeof(int16_t) * (size_t)(taps - every));
-    s->have -= every; s->at += (uint64_t)every;
-    return true;
+    const int made = s->have < taps ? 0 : (s->have - taps) / every + 1;
+    if (!made || (patient && made < most)) return 0;
+    bank_run(&s->bank, s->held, (unsigned)(s->at % RATE), made, re, im, apart);
+    s->have -= made * every; s->at += (uint64_t)(made * every);
+    memmove(s->held, s->held + made * every, sizeof(int16_t) * (size_t)s->have);
+    return made;
 }
 
 /* ---- a song ---- */
@@ -434,9 +375,9 @@ struct slices {
     float *re, *im;                          /* every place, `all` samples each */
     long fed, made;                          /* samples of sound taken, and that the blocks made so far hold */
     float *loud, *good;                      /* how much sound each place has in the block, and how good it is for a slice */
-    cpx_t *tw, *ya;                          /* for trying a place: a turn in `all` steps, and the place as it was heard */
-    cpx_t *pz;                               /* its spectra two seconds at a time, and room for three more as long */
-    float *ef, *fits;                        /* the sound of each stretch of a second, and how the place fits itself at every place */
+    cpx_t *tw; cpxs_t *ya;                   /* for trying places: a turn in `all` steps, and LANES places as they were heard */
+    cpxs_t *pz;                              /* their spectra two seconds at a time, and room for three more as long */
+    num_t *ef, *fits;                        /* the sound of each stretch of a second, and how the place fits itself at every place */
 };
 
 slices_t *slices_create(slices_plan_t plan, int low, int high)
@@ -455,8 +396,8 @@ slices_t *slices_create(slices_plan_t plan, int low, int high)
     const size_t places = (size_t)s->in.bank.chans;
     s->re = outside(sizeof(float) * places * (size_t)s->all); s->im = outside(sizeof(float) * places * (size_t)s->all);
     const size_t sec = (size_t)(RATE / plan.every), two = 2 * sec;
-    s->loud = inside(sizeof(float) * places); s->good = inside(sizeof(float) * places); s->tw = inside(sizeof(cpx_t) * (size_t)s->all); s->ya = inside(sizeof(cpx_t) * (size_t)s->all);
-    s->pz = inside(sizeof(cpx_t) * ((size_t)s->all / sec + 2) * two); s->ef = inside(sizeof(float) * (size_t)(2 * s->all + 2)); s->fits = inside(sizeof(float) * (size_t)s->all);
+    s->loud = inside(sizeof(float) * places); s->good = inside(sizeof(float) * places); s->tw = inside(sizeof(cpx_t) * (size_t)s->all); s->ya = inside(sizeof(cpxs_t) * (size_t)s->all);
+    s->pz = inside(sizeof(cpxs_t) * ((size_t)s->all / sec + 2) * two); s->ef = inside(sizeof(num_t) * (size_t)(2 * s->all + 2)); s->fits = inside(sizeof(num_t) * (size_t)s->all);
     if (!s->re || !s->im || !s->loud || !s->good || !s->tw || !s->ya || !s->pz || !s->ef || !s->fits) { slices_destroy(s); return NULL; }
     for (int i = 0; i < s->all; i++) s->tw[i] = (cpx_t){ (float)cos(2 * M_PI * i / s->all), (float)-sin(2 * M_PI * i / s->all) };
     slices_start(s);
@@ -501,11 +442,22 @@ static void block(slices_t *s, uint8_t *out)
         for (int m = 0; m < s->n; m++) e += zr[m] * zr[m] + zi[m] * zi[m];
         loud[c] = c >= s->first && c <= s->last ? e : 0; good[c] = -1;
     }
-    for (int tried = 0; tried < TRIED; tried++) {
-        int c = -1;
-        for (int i = 0; i < b->chans; i++) if (good[i] == -1 && loud[i] > 0 && (c < 0 || loud[i] > loud[c])) c = i;
-        if (c < 0) break;
-        const float *zr = s->re + (size_t)c * (size_t)s->all, *zi = s->im + (size_t)c * (size_t)s->all;
+    /* the loudest places, LANES of them at a time */
+    for (int tried = 0; tried < TRIED; tried += LANES) {
+        int at[LANES], got = 0;
+        for (; got < LANES; got++) {
+            int c = -1;
+            for (int i = 0; i < b->chans; i++) if (good[i] == -1 && loud[i] > 0 && (c < 0 || loud[i] > loud[c])) c = i;
+            if (c < 0) break;
+            at[got] = c; good[c] = 0;
+        }
+        if (!got) break;
+        const size_t all_of = (size_t)s->all;
+        for (int l = 0; l < LANES; l++) {
+            const float *zr = s->re + (size_t)at[l < got ? l : 0] * all_of, *zi = s->im + (size_t)at[l < got ? l : 0] * all_of;
+            for (int m = 0; m < s->all; m++) { LANE(s->ya[m].re, l) = zr[m]; LANE(s->ya[m].im, l) = zi[m]; }
+        }
+        const cpxs_t *z = s->ya;
         /* Its bits, second by second, laid on it at every place of the 10 seconds: the spectrum of the one times that of the
          * other, turned back, is what the bits and the sound have together at each place. Place by place, sample by sample,
          * it took five times as long for the wide slice, and twice as long with the S31's SIMD on whole numbers.
@@ -515,44 +467,50 @@ static void block(slices_t *s, uint8_t *out)
          * after the last (9, which all five seconds of bits share), and for each second of bits its own and five ways back.
          * 39 spectra of two seconds do what 11 of all ten seconds did, in two thirds of the time on the S31. */
         const int N = s->all, last = N - s->n, M = 2 * sec, pieces = N / sec - 1;
-        float am = 0, am2 = 0, whole_sound = 0;
-        for (int m = 0; m < s->n; m++) { const float g2 = zr[o0 + m] * zr[o0 + m] + zi[o0 + m] * zi[o0 + m]; am += sqrtf(g2); am2 += g2; }
+        num_t am = all(0), am2 = all(0), whole_sound = all(0);
+        for (int m = 0; m < s->n; m++) {
+            const num_t g2 = z[o0 + m].re * z[o0 + m].re + z[o0 + m].im * z[o0 + m].im; num_t g = g2;
+            for (int l = 0; l < LANES; l++) LANE(g, l) = sqrtf(LANE(g2, l));
+            am += g; am2 += g2;
+        }
         /* How much sound each stretch of a second holds (ef), without doubles, which the chip works out by hand and which took
          * a third of all this: the sums run within one second each (pre), and a stretch is the rest of its second and the
          * start of the next. */
-        float *pre = s->ef + N + 1, run = 0;
+        num_t *pre = s->ef + N + 1, run = all(0);
         for (int m = 0; m < N; m++) {
-            if (m % sec == 0) { whole_sound += run; run = 0; }
-            pre[m] = run; run += zr[m] * zr[m] + zi[m] * zi[m];
-            s->ya[m] = (cpx_t){ zr[m], zi[m] };
+            if (m % sec == 0) { whole_sound += run; run = all(0); }
+            pre[m] = run; run += z[m].re * z[m].re + z[m].im * z[m].im;
             if (m % sec == sec - 1) s->ef[m - (sec - 1)] = run;                  /* a whole second, for now */
         }
         whole_sound += run;
         for (int j = 0; j + sec <= N; j++) if (j % sec) { const int c0 = j - j % sec; s->ef[j] = (s->ef[c0] - pre[j]) + pre[j + sec]; }
-        const float still = 1e-9f * whole_sound;   /* a second with less sound than this has none */
-        for (int o = 0; o <= last; o++) s->fits[o] = 0;
-        cpx_t *kb = s->pz + (size_t)pieces * (size_t)M, *yb = kb + M, *xb = yb + M;
+        const num_t still = 1e-9f * whole_sound;   /* a second with less sound than this has none */
+        for (int o = 0; o <= last; o++) s->fits[o] = all(0);
+        cpxs_t *kb = s->pz + (size_t)pieces * (size_t)M, *yb = kb + M, *xb = yb + M;
         const float by = 1 / ((float)M * (float)M);
         for (int j = 0; j < pieces; j++) spectrum(s->tw, N, s->ya + j * sec, s->pz + (size_t)j * (size_t)M, M, 1);
         for (int t = 0; (t + 1) * sec <= s->n; t++) {
             const int s0 = t * sec;
-            for (int m = 0; m < M; m++) yb[m] = m < sec ? (cpx_t){ zr[o0 + s0 + m] > 0 ? 1 : -1, zi[o0 + s0 + m] > 0 ? 1 : -1 } : (cpx_t){ 0, 0 };
+            for (int m = 0; m < M; m++) yb[m] = m < sec ? (cpxs_t){ where(z[o0 + s0 + m].re, all(0), all(1), all(-1)), where(z[o0 + s0 + m].im, all(0), all(1), all(-1)) } : (cpxs_t){ all(0), all(0) };
             spectrum(s->tw, N, yb, kb, M, 1);
             for (int q = 0; q * sec < last && q + t < pieces; q++) {
                 /* the sound's times the bits' mirrored, and mirrored once more for the way back */
-                const cpx_t *zb = s->pz + (size_t)(q + t) * (size_t)M;
-                for (int m = 0; m < M; m++) { const cpx_t z = zb[m], k = kb[m]; yb[m] = (cpx_t){ z.re * k.re + z.im * k.im, -(z.im * k.re - z.re * k.im) }; }
+                const cpxs_t *zb = s->pz + (size_t)(q + t) * (size_t)M;
+                for (int m = 0; m < M; m++) { const cpxs_t y = zb[m], k = kb[m]; yb[m] = (cpxs_t){ y.re * k.re + y.im * k.im, -(y.im * k.re - y.re * k.im) }; }
                 spectrum(s->tw, N, yb, xb, M, 1);
-                const float *e = s->ef + s0 + q * sec;
+                const num_t *e = s->ef + s0 + q * sec;
                 const int upto = (q + 1) * sec >= last ? last - q * sec : sec - 1;       /* the last piece: its one place more */
-                for (int r = 0; r <= upto; r++) if (e[r] > still) s->fits[q * sec + r] += (xb[r].re * xb[r].re + xb[r].im * xb[r].im) * by / e[r];
+                for (int r = 0; r <= upto; r++) s->fits[q * sec + r] += where(e[r], still, (xb[r].re * xb[r].re + xb[r].im * xb[r].im) * by / e[r], all(0));
             }
         }
-        float own = s->fits[o0], other = 0;
-        for (int o = 0; o <= last; o++) if (abs(o - o0) >= 3 && s->fits[o] > other) other = s->fits[o];
-        const double varies = am > 0 ? fmax((double)am2 * s->n / ((double)am * am) - 1, 1e-3) : 1e-3;
-        const double unlike = own > 0 ? fmax(1 - other / own, 0.01) : 0.01;
-        good[c] = (float)(loud[c] * sqrt((double)(b->low + c * wide)) * unlike * unlike * unlike / varies);
+        num_t other = all(0);
+        for (int o = 0; o <= last; o++) if (abs(o - o0) >= 3) other = where(s->fits[o], other, s->fits[o], other);
+        for (int l = 0; l < got; l++) {
+            const float a = LANE(am, l), a2 = LANE(am2, l), own = LANE(s->fits[o0], l);
+            const double varies = a > 0 ? fmax((double)a2 * s->n / ((double)a * a) - 1, 1e-3) : 1e-3;
+            const double unlike = own > 0 ? fmax(1 - LANE(other, l) / own, 0.01) : 0.01;
+            good[at[l]] = (float)(loud[at[l]] * sqrt((double)(b->low + at[l] * wide)) * unlike * unlike * unlike / varies);
+        }
     }
     int best = -1;
     for (int c = 0; c < b->chans; c++) if (good[c] > 0 && (best < 0 || good[c] > good[best])) best = c;
@@ -577,8 +535,9 @@ static void block(slices_t *s, uint8_t *out)
 static bool take(slices_t *s, const int16_t **pcm, size_t *n, uint8_t *out)
 {
     for (;;) {
-        if (!stream_next(&s->in, pcm, n, s->re + s->have, s->im + s->have, (size_t)s->all)) return false;
-        if (++s->have == s->all) { block(s, out); return true; }
+        const int made = stream_next(&s->in, pcm, n, s->re + s->have, s->im + s->have, (size_t)s->all, s->all - s->have, true);
+        if (!made) return false;
+        if ((s->have += made) == s->all) { block(s, out); return true; }
     }
 }
 bool slices_put(slices_t *s, const int16_t **pcm, size_t *n, uint8_t *out)
@@ -635,8 +594,9 @@ static void store_put(store_t *s, const int16_t *pcm, size_t n)
             }
             s->count = s->kept;
         }
-        if (!stream_next(&s->in, &pcm, &n, s->r + s->count, s->i + s->count, (size_t)s->room)) return;
-        s->count++; s->made++;
+        const int made = stream_next(&s->in, &pcm, &n, s->r + s->count, s->i + s->count, (size_t)s->room, s->room - s->count, false);
+        if (!made) return;
+        s->count += made; s->made += made;
     }
 }
 /* Which row the slice around hz is; -1: none */
@@ -823,6 +783,9 @@ struct slices_scan {
     int places;
     uint32_t *wr, *wi;                       /* their signs, place by place: word m holds the second that ends with sample m, the
                                               * earliest lowest. Outside the chip; a hand copies the place it needs */
+#ifdef NEON
+    uint64_t *pair;                          /* the same signs as a record has them, two words for each m: see scan_sec */
+#endif
     scan_track_t *track;                     /* outside the chip, too */
     slices_scan_hand_t hand[SCAN_HANDS]; int hands;
 };
@@ -847,6 +810,9 @@ slices_scan_t *slices_scan_create(slices_plan_t plan, uint32_t tracks)
     sc->places = sc->heard.in.bank.chans;
     sc->wr = outside(sizeof(uint32_t) * SCAN_N * (size_t)sc->places); sc->wi = outside(sizeof(uint32_t) * SCAN_N * (size_t)sc->places);
     sc->track = outside(sizeof(scan_track_t) * tracks);
+#ifdef NEON
+    if (!(sc->pair = malloc(sizeof(uint64_t) * 2 * SCAN_N * (size_t)sc->places))) { slices_scan_destroy(sc); return NULL; }
+#endif
     sc->hands = 1;
     if (!sc->wr || !sc->wi || !sc->track || !scan_hand_make(sc, &sc->hand[0])) { slices_scan_destroy(sc); return NULL; }
     return sc;
@@ -860,6 +826,9 @@ void slices_scan_destroy(slices_scan_t *sc)
 {
     if (!sc) return;
     for (int i = 0; i < SCAN_HANDS; i++) { free(sc->hand[i].wr); free(sc->hand[i].wi); }
+#ifdef NEON
+    free(sc->pair);
+#endif
     store_free(&sc->heard); free(sc->wr); free(sc->wi); free(sc->track); free(sc);
 }
 void slices_scan_start(slices_scan_t *sc) { store_start(&sc->heard); sc->part = false; }
@@ -881,6 +850,15 @@ bool slices_scan_part(slices_scan_t *sc)
             if (im[m] > 0) i |= 1u << (SCAN_SEC - 1);
             wr[m] = r; wi[m] = i;
         }
+#ifdef NEON
+        uint64_t *pair = sc->pair + (size_t)c * 2 * SCAN_N, as = 0, turned = 0;
+        const uint64_t second = ((uint64_t)1 << 2 * SCAN_SEC) - 1;
+        for (int m = 0; m < SCAN_N; m++) {
+            const unsigned a = re[m] > 0, b = im[m] > 0;
+            as = (as << 2 | a << 1 | b) & second; turned = (turned << 2 | (b ^ 1) << 1 | a) & second;
+            pair[2 * m] = __builtin_bswap64(as << (64 - 2 * SCAN_SEC)); pair[2 * m + 1] = __builtin_bswap64(turned << (64 - 2 * SCAN_SEC));
+        }
+#endif
     }
     memset(sc->track, 0, sizeof(scan_track_t) * sc->tracks);
     for (int i = 0; i < sc->hands; i++) { sc->hand[i].all = sc->hand[i].squares = 0; sc->hand[i].counted = 0; }
@@ -901,6 +879,52 @@ static inline void scan_words(const uint8_t *rec, int k, uint32_t *br, uint32_t 
     for (int j = 0; j < SCAN_SEC / 4; j++) { r |= (uint32_t)scan_even[p[j]] << (4 * j); i |= (uint32_t)scan_odd[p[j]] << (4 * j); }
     *br = r; *bi = i;
 }
+#ifdef NEON
+/* With SIMD a second of a record stays as it is, 5 bytes of both signs in turn. What was heard has them so as well, and once more a quarter turn on
+ * (the second signs the other way round, then the first): the signs that differ from the one say the real part, from the other the imaginary one. */
+static inline uint64_t scan_second(const uint8_t *rec, int k) { uint64_t w = 0; memcpy(&w, rec + HEAD / 8 + k * (SCAN_SEC / 4), SCAN_SEC / 4); return w; }
+typedef struct { const uint64_t *wr; uint64_t w[SLICES_BLOCK]; } scan_block_t;
+static bool scan_open(const slices_scan_t *sc, const uint8_t *rec, scan_block_t *o)
+{
+    const int hz = slices_hz(rec), c = hz ? store_place(&sc->heard, hz) : -1;
+    if (c < 0) { o->wr = NULL; return false; }
+    o->wr = sc->pair + (size_t)c * 2 * SCAN_N;
+    for (int k = 0; k < SLICES_BLOCK; k++) o->w[k] = scan_second(rec, k);
+    return true;
+}
+/* Every second of block number b that was heard, when sample `first` of the song is the first that was heard */
+static inline int scan_whole(const scan_block_t *o, int b, int first)
+{
+    int32x4_t s = vdupq_n_s32(0);
+    if (!o->wr) return 0;
+    for (int k = 0, m = b * SCAN_PER + SCAN_SEC - 1 - first; k < SLICES_BLOCK; k++, m += SCAN_SEC) {
+        if (m < SCAN_SEC - 1 || m >= SCAN_N) continue;
+        const uint8x16_t differ = vcntq_u8(vreinterpretq_u8_u64(veorq_u64(vld1q_u64(o->wr + 2 * m), vdupq_n_u64(o->w[k]))));
+        const int32x4_t x = vreinterpretq_s32_u64(vpaddlq_u32(vpaddlq_u16(vpaddlq_u8(differ))));
+        const int32x4_t d = vsubq_s32(x, vreinterpretq_s32_u64(vdupq_n_u64(SCAN_SEC)));
+        s = vmlaq_s32(s, d, d);
+    }
+    return vgetq_lane_s32(s, 0) + vgetq_lane_s32(s, 2);
+}
+/* Two seconds of a block, one on the seconds that end with the 16 samples from m on, the other on those a second later: as scan_sec has it, 16 at once.
+ * A word's 4 bytes come apart as it is read, and the signs of 20 samples are in three of them. */
+static inline int8x16_t scan_differ(const uint8x16x4_t *w, uint32_t b)
+{
+    return vreinterpretq_s8_u8(vaddq_u8(vaddq_u8(vcntq_u8(veorq_u8(w->val[0], vdupq_n_u8((uint8_t)b))), vcntq_u8(veorq_u8(w->val[1], vdupq_n_u8((uint8_t)(b >> 8))))),
+        vcntq_u8(veorq_u8(w->val[2], vdupq_n_u8((uint8_t)(b >> 16))))));
+}
+static inline void scan_16(const uint32_t *wr, const uint32_t *wi, const uint32_t br[2], const uint32_t bi[2], uint16_t s[16])
+{
+    int16x8_t lo = vdupq_n_s16(0), hi = lo;
+    for (int k = 0; k < 2; k++) {
+        const uint8x16x4_t r = vld4q_u8((const uint8_t *)(wr + k * SCAN_SEC)), i = vld4q_u8((const uint8_t *)(wi + k * SCAN_SEC));
+        const int8x16_t xr = vsubq_s8(vsubq_s8(vdupq_n_s8(SCAN_SEC), scan_differ(&r, br[k])), scan_differ(&i, bi[k])), xi = vsubq_s8(scan_differ(&r, bi[k]), scan_differ(&i, br[k]));
+        lo = vmlal_s8(vmlal_s8(lo, vget_low_s8(xr), vget_low_s8(xr)), vget_low_s8(xi), vget_low_s8(xi));
+        hi = vmlal_s8(vmlal_s8(hi, vget_high_s8(xr), vget_high_s8(xr)), vget_high_s8(xi), vget_high_s8(xi));
+    }
+    vst1q_u16(s, vreinterpretq_u16_s16(lo)); vst1q_u16(s + 8, vreinterpretq_u16_s16(hi));
+}
+#else
 typedef struct { const uint32_t *wr, *wi; uint32_t br[SLICES_BLOCK], bi[SLICES_BLOCK]; } scan_block_t;
 static bool scan_open(const slices_scan_t *sc, const uint8_t *rec, scan_block_t *o)
 {
@@ -919,6 +943,7 @@ static inline int scan_whole(const scan_block_t *o, int b, int first)
         if (m >= SCAN_SEC - 1 && m < SCAN_N) s += scan_sec(o->wr[m], o->wi[m], o->br[k], o->bi[k]);
     return s;
 }
+#endif
 /* The later block that is held of a track, at its best places, give or take a sample: every second of it, of the block before
  * and of the block after that was heard. after: NULL where the track ends. */
 static void scan_expand(const slices_scan_t *sc, slices_scan_hand_t *h, scan_track_t *t, const uint8_t *after)
@@ -942,6 +967,14 @@ static void scan_expand(const slices_scan_t *sc, slices_scan_hand_t *h, scan_tra
         }
     }
 }
+/* One more place, m, that has s: is it among the best? */
+static inline void scan_top(int top[SLICES_SCAN_TOPS], int16_t at[SLICES_SCAN_TOPS], int s, int m)
+{
+    if (s <= top[SLICES_SCAN_TOPS - 1]) return;
+    int i = SLICES_SCAN_TOPS - 1;
+    for (; i > 0 && s > top[i - 1]; i--) { top[i] = top[i - 1]; at[i] = at[i - 1]; }
+    top[i] = s; at[i] = (int16_t)m;
+}
 void slices_scan_hand_block(slices_scan_hand_t *h, uint32_t song, int block, const uint8_t *record)
 {
     slices_scan_t *sc = h->sc;
@@ -958,18 +991,25 @@ void slices_scan_hand_block(slices_scan_hand_t *h, uint32_t song, int block, con
     for (int i = 0; i < SLICES_SCAN_TOPS; i++) m3[i] = -1;
     const int hz = slices_hz(record), c = hz ? store_place(&sc->heard, hz) : -1;
     if (c >= 0) {
+#ifdef NEON
+        const uint32_t *wr = sc->wr + (size_t)c * SCAN_N, *wi = sc->wi + (size_t)c * SCAN_N;
+#else
         memcpy(h->wr, sc->wr + (size_t)c * SCAN_N, sizeof(uint32_t) * SCAN_N); memcpy(h->wi, sc->wi + (size_t)c * SCAN_N, sizeof(uint32_t) * SCAN_N);
         const uint32_t *wr = h->wr, *wi = h->wi;
+#endif
         uint32_t br0, bi0, br1, bi1;
         scan_words(record, SCAN_FIRST, &br0, &bi0); scan_words(record, SCAN_FIRST + 1, &br1, &bi1);
-        for (int m = SCAN_SEC - 1; m + SCAN_SEC < SCAN_N; m++) {
-            const int s = scan_sec(wr[m], wi[m], br0, bi0) + scan_sec(wr[m + SCAN_SEC], wi[m + SCAN_SEC], br1, bi1);
-            if (s > top[SLICES_SCAN_TOPS - 1]) for (int i = 0; i < SLICES_SCAN_TOPS; i++) if (s > top[i]) {
-                for (int u = SLICES_SCAN_TOPS - 1; u > i; u--) { top[u] = top[u - 1]; m3[u] = m3[u - 1]; }
-                top[i] = s; m3[i] = (int16_t)m;
-                break;
-            }
+        int m = SCAN_SEC - 1;
+#ifdef NEON
+        const uint32_t br[2] = { br0, br1 }, bi[2] = { bi0, bi1 };
+        for (; m + 15 + SCAN_SEC < SCAN_N; m += 16) {
+            uint16_t s[16];
+            scan_16(wr + m, wi + m, br, bi, s);
+            if (vmaxvq_u16(vmaxq_u16(vld1q_u16(s), vld1q_u16(s + 8))) <= top[SLICES_SCAN_TOPS - 1]) continue;
+            for (int l = 0; l < 16; l++) scan_top(top, m3, s[l], m + l);
         }
+#endif
+        for (; m + SCAN_SEC < SCAN_N; m++) scan_top(top, m3, scan_sec(wr[m], wi[m], br0, bi0) + scan_sec(wr[m + SCAN_SEC], wi[m + SCAN_SEC], br1, bi1), m);
     }
     memcpy(t->rec[0], t->rec[1], SCAN_REC); memcpy(t->rec[1], record, SCAN_REC); memcpy(t->m, m3, sizeof m3);
     t->block = (uint16_t)block; t->told = 0;

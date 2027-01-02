@@ -240,6 +240,6 @@ float slices_same(const slices_song_t *an, const slices_song_t *aw, const slices
 int64_t slices_dot(const int16_t *a, const int16_t *b, int n);
 void  *slices_room(size_t bytes);
 
-/* What adds up, for tests and for telling: 0 plain C, 1 Apple's Accelerate, 2 the ESP32-S31's SIMD (on its core 1 only, and only
+/* What adds up, for tests and for telling: 0 plain C, 1 SIMD of an ARM or Intel processor, 2 the ESP32-S31's SIMD (on its core 1 only, and only
  * after it has given what plain C gives) */
 int    slices_sums(void);

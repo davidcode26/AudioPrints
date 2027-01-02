@@ -16,12 +16,12 @@ $CC "$HERE/src/peaks.c" "$HERE/test/test_peaks.c" -o "$OUT/test_peaks" -lm
 
 echo "== the third kind of print: two widths thinned to the bits, sound in pieces of any length, and a made-up song found under noise as loud as it"
 $CC "$HERE/src/slices.c" "$HERE/test/test_slices.c" -o "$OUT/test_slices" -lm
-"$OUT/test_slices"
-if [ "$(uname)" = Darwin ]; then
-    echo "== the same with Apple's sums"
-    $CC -DAUDIOPRINTS_ACCELERATE "$HERE/src/slices.c" "$HERE/test/test_slices.c" -o "$OUT/test_slices_apple" -lm -framework Accelerate
-    "$OUT/test_slices_apple"
-fi
+"$OUT/test_slices" > "$OUT/slices.txt" || { cat "$OUT/slices.txt"; exit 1; }
+cat "$OUT/slices.txt"
+echo "== the same without SIMD, and both say the same"
+$CC -DAUDIOPRINTS_PLAIN "$HERE/src/slices.c" "$HERE/test/test_slices.c" -o "$OUT/test_slices_plain" -lm
+"$OUT/test_slices_plain" > "$OUT/slices_plain.txt"
+diff "$OUT/slices.txt" "$OUT/slices_plain.txt"
 
 echo "== two songs: one recording or not, by their slices alone"
 $CC "$HERE/src/slices.c" "$HERE/src/slices_same.c" "$HERE/test/test_same.c" -o "$OUT/test_same" -lm

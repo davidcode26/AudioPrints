@@ -46,10 +46,10 @@ What the microphone hears is never reduced like that. Every place of it is kept 
 |---|---|
 | A song's 20 Hz print | 27 bytes for each 5 s: about 1.3 KB for 4 minutes, 65 MB for 50,000 such songs |
 | A song's 160 Hz print, whole | 202 bytes for each 5 s: about 9.7 KB for 4 minutes. Thinned to every 4th sample: 52 bytes, 2.5 KB |
-| Memory while listening | about 0.7 MB for the scan and 72 bytes for each song, 0.9 MB for what was heard, and 0.9 MB more with a wide print. On the ESP32 most of it lies in PSRAM |
+| Memory while listening | about 0.7 MB for the scan (0.5 MB more on phones and ARM Macs, for its SIMD) and 72 bytes for each song, 0.9 MB for what was heard, and 0.9 MB more with a wide print. On the ESP32 most of it lies in PSRAM |
 | Memory while a print is made | about 0.3 MB |
 | Sound in | 16-bit samples, one channel, 8,000 a second: bringing sound to that is yours |
-| Needs | a C11 compiler and `libm`. On Apple's systems `-DAUDIOPRINTS_ACCELERATE` uses Accelerate for the spectra; the prints stay the same |
+| Needs | a C11 compiler and `libm`, nothing else. Build it with `-O3`: that is what makes use of the processor's SIMD. `-DAUDIOPRINTS_PLAIN` does without SIMD; the prints stay the same |
 
 ## How well it does
 
@@ -193,7 +193,8 @@ What AudioPrints leaves to you: decoding the songs, bringing sound to one channe
 - **Nothing has a deadline.** A scan stays one of what had been heard when it began; a slow card means a later answer, not a wrong one.
 - **Only at the speed it was recorded.** A record that turns too fast or a sped-up remix isn't recognized.
 - **Remixes, edits and live versions are songs of their own.** Two transfers of one tape count as one recording.
-- **On the ESP32-S31** its SIMD instructions do the sums, on core 1 only, and only if a check at the start shows that they give what plain C gives. On Apple's systems Accelerate does them if you ask for it. Everywhere else plain C does.
+- **On the ESP32-S31** its SIMD instructions do the sums, on core 1 only, and only if a check at the start shows that they give what plain C gives.
+- **On ARM and Intel processors** (phones, Macs, PCs) a print is made with SIMD, four samples or four places at a time, and on ARM a scan goes over 16 places at a time. Plain C gives the same, bit for bit.
 
 ## The older prints are deprecated
 
