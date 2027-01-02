@@ -6,8 +6,8 @@
 #define SEC        5                         /* seconds of a block */
 #define LAGS       3                         /* blocks that one may begin later than the other */
 #define BLOCKS     5                         /* in common, or nothing is said */
-#define FITS_NARROW 0.33f                    /* of 1, for two seconds that are the same: what blocks of other songs seldom reach */
-#define FITS_WIDE   0.12f
+#define FITS       0.25f                     /* of 1: what blocks of other songs seldom reach */
+#define PART       0.45f                     /* of the blocks in common go together, or nothing is said. In one copy of 100 no more than this kept the same place */
 
 void slices_outline(slices_plan_t plan, const uint8_t *print, int blocks, uint8_t *out)
 {
@@ -65,29 +65,27 @@ static float on(const slices_song_t *a, const slices_song_t *b, int i, int at, i
     }
     return best;
 }
-static bool fits(const slices_song_t *a, const slices_song_t *b, int i, int at, int around, int per, float bar)
+float slices_same(const slices_song_t *a, const slices_song_t *b)
 {
-    for (int s = at - around; s <= at + around; s++) if (on(a, b, i, s, per) >= bar) return true;
-    return false;
-}
-float slices_same(const slices_song_t *an, const slices_song_t *aw, const slices_song_t *bn, const slices_song_t *bw)
-{
-    const int per = SLICES_SCAN_WIDTH * SEC, wide = SLICES_CONFIRM_WIDTH / SLICES_SCAN_WIDTH;
+    const int per = SLICES_SCAN_WIDTH * SEC;
     /* where b lies: there the most goes together, by far more than chance. At every sample: the outlines don't say where, and the two rarely begin together */
     float top = 0;
     int at = 0;
     for (int s = -LAGS * per; s <= LAGS * per; s++) {
         float sum = 0;
-        for (int i = 0; i < an->blocks; i++) { const float v = on(an, bn, i, s, per); if (v > 0.1f) sum += v - 0.1f; }
+        for (int i = 0; i < a->blocks; i++) { const float v = on(a, b, i, s, per); if (v > 0.1f) sum += v - 0.1f; }
         if (sum > top) { top = sum; at = s; }
     }
-    /* then block by block, in either width: two files of one recording may drift apart by a few hundredths of a second */
-    int all = 0, same = 0;
+    /* then block by block, give or take 0.1 s: two files of one recording may drift apart by a few hundredths of a second */
+    int all = 0, both = 0, same = 0;
     const int d = at >= 0 ? (at + per / 2) / per : -((per / 2 - at) / per);
-    for (int i = 0; i < an->blocks && i < aw->blocks; i++) {
-        if (i + d < 0 || i + d >= bn->blocks || !slices_hz(an->print + (size_t)i * an->size) || !slices_hz(aw->print + (size_t)i * aw->size)) continue;
+    for (int i = 0; i < a->blocks; i++) {
+        if (i + d < 0 || i + d >= b->blocks || !slices_hz(a->print + (size_t)i * a->size)) continue;
+        float best = -1;
+        for (int s = at - 2; s <= at + 2; s++) { const float v = on(a, b, i, s, per); if (v > best) best = v; }
         all++;
-        same += fits(an, bn, i, at, 2, per, FITS_NARROW) || fits(aw, bw, i, at * wide, 2 * wide, per * wide, FITS_WIDE);
+        both += best >= 0;
+        same += best >= FITS;
     }
-    return all >= BLOCKS ? (float)same / (float)all : 0;
+    return same >= BLOCKS && (float)same >= PART * (float)all ? (float)same / (float)both : 0;
 }

@@ -31,32 +31,29 @@ static void song(unsigned seed, int16_t *o, int n)
     }
 }
 
-static slices_plan_t s_plan[2];
-typedef struct { uint8_t print[2][MOST * 256], line[MOST]; int blocks; } is_t;
+static slices_plan_t s_plan;
+typedef struct { uint8_t print[MOST * 64], line[MOST]; int blocks; } is_t;
 static void print_of(const int16_t *pcm, int n, is_t *o)
 {
-    for (int w = 0; w < 2; w++) {
-        slices_t *s = slices_create(s_plan[w], 300, 3500);
-        const size_t R = slices_record(s_plan[w]); size_t left = (size_t)n; const int16_t *q = pcm; int k = 0;
-        CHECK(s && R <= 256);
-        while (slices_put(s, &q, &left, o->print[w] + R * (size_t)k)) k++;
-        while (slices_end(s, o->print[w] + R * (size_t)k)) k++;
-        slices_destroy(s);
-        o->blocks = k;
-    }
-    slices_outline(s_plan[0], o->print[0], o->blocks, o->line);
+    slices_t *s = slices_create(s_plan, 300, 3500);
+    const size_t R = slices_record(s_plan); size_t left = (size_t)n; const int16_t *q = pcm; int k = 0;
+    CHECK(s && R <= 64);
+    while (slices_put(s, &q, &left, o->print + R * (size_t)k)) k++;
+    while (slices_end(s, o->print + R * (size_t)k)) k++;
+    slices_destroy(s);
+    o->blocks = k;
+    slices_outline(s_plan, o->print, o->blocks, o->line);
 }
 static float same(const is_t *a, const is_t *b)
 {
-    const slices_song_t s[4] = { { a->print[0], a->blocks, slices_record(s_plan[0]) }, { a->print[1], a->blocks, slices_record(s_plan[1]) },
-                                 { b->print[0], b->blocks, slices_record(s_plan[0]) }, { b->print[1], b->blocks, slices_record(s_plan[1]) } };
-    return slices_same(&s[0], &s[1], &s[2], &s[3]);
+    const size_t R = slices_record(s_plan);
+    return slices_same(&(slices_song_t){ a->print, a->blocks, R }, &(slices_song_t){ b->print, b->blocks, R });
 }
 int main(void)
 {
     const int N = SECS * SLICES_RATE;
     int16_t *pcm = malloc((size_t)N * 2), *c = malloc((size_t)N * 2); is_t *a = calloc(3, sizeof *a), *b = a + 1, *z = a + 2;
-    CHECK(pcm && c && a && slices_plan_make(&s_plan[0], SLICES_SCAN_WIDTH, 1) && slices_plan_make(&s_plan[1], SLICES_CONFIRM_WIDTH, 1));
+    CHECK(pcm && c && a && slices_plan_make(&s_plan, SLICES_SCAN_WIDTH, 1));
     song(7, pcm, N); print_of(pcm, N, a);
     song(8, c, N); print_of(c, N, z);
     CHECK(slices_outlines(a->line, a->blocks, a->line, a->blocks) == 1 && same(a, a) == 1);
