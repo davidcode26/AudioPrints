@@ -14,7 +14,7 @@ AudioPrints tells which song of your own library is playing in the room, and whe
 
 It is not a service that knows every song in the world. It knows the songs you give it, and for those it needs nothing but itself.
 
-> **How far it is.** A song's print is now made of **slices** ([slices.h](include/audioprints/slices.h)), and this page describes those. The two older kinds of print are [deprecated](#the-older-prints-are-deprecated): their code is still here and still works. Tape Deck's ordinary builds still use the older prints; its test builds use slices. The figures below come from real songs with computed noise, on a Mac and in an ESP32-S31 emulator. **Nothing here has been measured on a real board or in a real room yet.**
+> **How far it is.** A song's print is now made of **slices** ([slices.h](include/audioprints/slices.h)), and this page describes those. The two older kinds of print are [deprecated](#the-older-prints-are-deprecated): their code is still here and still works, and [a comparison](#against-the-older-prints) says what slices do better and what they don't. Tape Deck uses slices. The figures below come from real songs with computed noise, on a Mac and in an ESP32-S31 emulator. **Nothing here has been measured on a real board or in a real room yet.**
 
 ## What you can do with it
 
@@ -22,8 +22,7 @@ It is not a service that knows every song in the world. It knows the songs you g
 - **Lyrics in time with the room.** AudioPrints says where in the song the sound is, to a sample of the slice (50 ms), and keeps following it, also when the two clocks drift apart. Tape Deck uses that to light up the right line of the song's lyrics while somebody else's speaker plays it.
 - **Notice that the song has changed.** A song that is on is let go about 8 s after another one begins, and the search starts again.
 - **Recognize songs you don't have here.** A device that holds only the prints can still name the songs: the print a scan needs is about 1.3 KB for a song of 4 minutes.
-
-Two things Tape Deck does with sound still rest on the older prints, because slices have no function of their own for them yet: telling that two files are one recording, and the ID a song gets from its sound.
+- **Tell that two files are one recording,** from their prints alone.
 
 ## How a slice is made
 
@@ -69,12 +68,41 @@ Measured with real songs and computed noise; each line says with how many.
 
 The limits were chosen with songs of the same library, so another library may do a little worse.
 
+### Against the older prints
+
+Slices took the place of the [tones prints](#the-older-prints-are-deprecated) in Tape Deck. Both versions of its listening code were given the same sound: 240 real songs, each from a random place for 70 s and then another song, in a simulated room with echo, with steady noise or recorded computer voices. How many of the 240 were named, and after how long (the median of those that were):
+
+| In the room | Tones, within 20 s | Slices, within 20 s | Tones, within 70 s | Slices, within 70 s | Tones, named after | Slices, named after |
+|---|---|---|---|---|---|---|
+| no noise | 239 | 238 | 239 | 240 | **9 s** | 16 s |
+| steady noise, as loud as the music | 181 | 169 | 226 | 225 | **12 s** | 16 s |
+| steady noise, twice as loud | 96 | 102 | 183 | **193** | 18 s | 17 s |
+| steady noise, four times as loud | 15 | **33** | 88 | **120** | 35 s | 31 s |
+| one voice, twice as loud | 105 | **137** | 203 | **221** | 18 s | 16 s |
+| one voice, four times as loud | 26 | **82** | 143 | **186** | 35 s | 21 s |
+| ten voices, twice as loud | 55 | **96** | 161 | **183** | 24 s | 17 s |
+| ten voices, four times as loud | 2 | **38** | 44 | **120** | 59 s | 26 s |
+
+**Slices are better in a loud room, above all where people talk.** In a quiet one the older prints are as good and answer sooner: slices scan 10 s of sound and then want more that agrees, so they never answered before 16 s.
+
+| | Tones | Slices |
+|---|---|---|
+| How far the right song stands above the average wrong one, in spreads of the wrong ones (50 clips of 10 s on 80 songs, no noise / steady noise twice as loud / ten voices twice as loud) | 20 / 12 / 7 | 160 Hz: **29 / 20 / 18**; 20 Hz: 15 / 8 / 5 |
+| The place in the song, once one is settled on | off by 35 ms; **never the wrong one** of 2,077 | off by **14 ms**; the wrong one 23 times of 2,363 |
+| The last song is let go after the next one begins, no noise / steady noise twice as loud | 13 s / **12 s** | **8 s** / 20 s |
+| Songs that aren't in the library, but one was named (2,868 sessions of 90 s) | **4** | 11 |
+| Bytes for 4 minutes | **9.0 KB** | 11.0 KB, of which a scan needs 1.3 |
+| Making a print, for a second of music, on a Mac | **0.07 ms** | 0.30 ms |
+| Listening, on the same Mac | about the same | about the same |
+
+All of that was computed, on a Mac that had every answer at once: no real room, microphone or board. 240 songs are a small library, and in a larger one wrong names are likelier.
+
 **Limits that are part of the design:**
 
 - Only songs whose prints it has. It is no catalog of the world's music.
 - Only at the speed the song was recorded.
 - A scan needs 10 s of sound, and a song is named only after more sound has agreed with it.
-- Slices lie between 20 and 3,600 Hz. You can narrow that when a print is made, as Tape Deck's test builds do (300 to 3,500 Hz), for small speakers and microphones.
+- Slices lie between 20 and 3,600 Hz. You can narrow that when a print is made, as Tape Deck does (300 to 3,500 Hz), for small speakers and microphones.
 - A block that is silent everywhere has no slice.
 
 ## Put it into your project
@@ -147,7 +175,7 @@ For the other uses, [slices.h](include/audioprints/slices.h) has:
 | Scan a library without the rest | `slices_scan_create`, `slices_scan_block`, `slices_scan_best` |
 | Scan on more than one core | `slices_scan_hand`, `slices_scan_hand_block` |
 
-What AudioPrints leaves to you: decoding the songs, bringing sound to one channel at 8,000 samples a second, the microphone, and where the prints are kept. In Tape Deck those are [`src/work/slicer`](https://github.com/davidcode26/TapeDeck/tree/main/src/work) (prints made in the background, one file on the card) and [`src/audio/ear_slices`](https://github.com/davidcode26/TapeDeck/tree/main/src/audio) (when to listen and what to do with an answer).
+What AudioPrints leaves to you: decoding the songs, bringing sound to one channel at 8,000 samples a second, the microphone, and where the prints are kept. In Tape Deck those are [`src/work/slicer`](https://github.com/davidcode26/TapeDeck/tree/main/src/work) (prints made in the background, one file on the card) and [`src/audio/ear`](https://github.com/davidcode26/TapeDeck/tree/main/src/audio) (when to listen and what to do with an answer).
 
 ## What to expect
 
@@ -159,7 +187,7 @@ What AudioPrints leaves to you: decoding the songs, bringing sound to one channe
 
 ## The older prints are deprecated
 
-Two kinds of print came before slices. Their code is unchanged, they are still compiled and tested, and Tape Deck's ordinary builds still use the first:
+Two kinds of print came before slices. Their code is unchanged, and they are still compiled and tested. Tape Deck used the first until slices took its place; [how the two compare](#against-the-older-prints):
 
 | Kind | Headers | What it keeps |
 |---|---|---|
