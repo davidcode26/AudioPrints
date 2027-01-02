@@ -70,46 +70,57 @@ The limits were chosen with songs of the same library, so another library may do
 
 ### Against the older prints
 
-Slices took the place of the [tones prints](#the-older-prints-are-deprecated) in Tape Deck. Both versions of its listening code were given the same sound: 240 real songs, each from a random place for 70 s and then another song, in a simulated room with echo, with steady noise or recorded computer voices. How many of the 240 were named, and after how long (the median of those that were):
+Slices took the place of the [tones prints](#the-older-prints-are-deprecated) in Tape Deck, and since January 2027 it makes only those of 20 Hz. Both versions of its listening code were given the same sound: 240 real songs, each from a random place for 70 s and then another song, in a simulated room with echo, with steady noise or recorded computer voices. How many of the 240 were named, and after how long (the median of those that were):
 
-| In the room | Tones, within 20 s | Slices, within 20 s | Tones, within 70 s | Slices, within 70 s | Tones, named after | Slices, named after |
+| In the room | Tones, within 20 s | 20 Hz slices, within 20 s | Tones, within 70 s | 20 Hz slices, within 70 s | Tones, named after | 20 Hz slices, named after |
 |---|---|---|---|---|---|---|
-| no noise | 239 | 238 | 239 | 240 | **9 s** | 16 s |
-| steady noise, as loud as the music | 181 | 169 | 226 | 225 | **12 s** | 16 s |
-| steady noise, twice as loud | 96 | 102 | 183 | **193** | 18 s | 17 s |
-| steady noise, four times as loud | 15 | **33** | 88 | **120** | 35 s | 31 s |
-| one voice, twice as loud | 105 | **137** | 203 | **221** | 18 s | 16 s |
-| one voice, four times as loud | 26 | **82** | 143 | **186** | 35 s | 21 s |
-| ten voices, twice as loud | 55 | **96** | 161 | **183** | 24 s | 17 s |
-| ten voices, four times as loud | 2 | **38** | 44 | **120** | 59 s | 26 s |
+| no noise | **239** | 230 | 239 | 240 | **9 s** | 16 s |
+| steady noise, as loud as the music | **181** | 145 | 226 | 220 | **12 s** | 16 s |
+| steady noise, twice as loud | **96** | 72 | 183 | **193** | **18 s** | 21 s |
+| steady noise, four times as loud | 15 | **22** | 88 | **111** | 35 s | 31 s |
+| one voice, twice as loud | 105 | 109 | 203 | **228** | 18 s | 21 s |
+| one voice, four times as loud | 26 | **62** | 143 | **201** | 35 s | **21 s** |
+| ten voices, twice as loud | 55 | 63 | 161 | **182** | 24 s | 21 s |
+| ten voices, four times as loud | 2 | **18** | 44 | **115** | 59 s | **31 s** |
 
-**Slices are better in a loud room, above all where people talk.** In a quiet one the older prints are as good and answer sooner: slices scan 10 s of sound and then want more that agrees, so they never answered before 16 s.
+**With a seventh of the bytes, slices name more songs in a loud room, above all where people talk.** In a quiet one the older prints are as good and answer sooner: slices scan 10 s of sound and then want more that agrees, so they never answered before 16 s.
 
-| | Tones | Slices |
+| | Tones | 20 Hz slices |
 |---|---|---|
-| How far the right song stands above the average wrong one, in spreads of the wrong ones (50 clips of 10 s on 80 songs, no noise / steady noise twice as loud / ten voices twice as loud) | 20 / 12 / 7 | 160 Hz: **29 / 20 / 18**; 20 Hz: 15 / 8 / 5 |
-| The place in the song, once one is settled on | off by 35 ms; **never the wrong one** of 2,077 | off by **14 ms**; the wrong one 23 times of 2,363 |
+| How far the right song stands above the average wrong one, in spreads of the wrong ones (50 clips of 10 s on 80 songs, no noise / steady noise twice as loud / ten voices twice as loud) | **20 / 12 / 7** | 15 / 8 / 5 |
+| The place in the song, once one is settled on | off by 36 ms; **never the wrong one** of 2,077 | off by **14 ms**; the wrong one 19 times of 2,357 |
 | The last song is let go after the next one begins, no noise / steady noise twice as loud | 13 s / **12 s** | **8 s** / 20 s |
-| Songs that aren't in the library, but one was named (2,868 sessions of 90 s) | **4** | 11 |
-| Making a print, for a second of music, on a Mac | **0.07 ms** | 0.30 ms |
-| Listening, on the same Mac | about the same | about the same |
+| Songs that aren't in the library, but one was named (2,868 sessions of 90 s) | **4** | 8 |
+| Making a print, for a second of music, on a Mac | 0.07 ms | **0.03 ms** |
 
-**Size.** To search a library and to hold songs of other devices, slices need a seventh of the bytes. With the wide print for the closer look, which was used above, they need a fifth more:
+**What a search reads from the disk.** Counted in the same listening code with a library of 50,000 songs of 4 minutes, in the same rooms (medians). Slices can be used in two ways: a phone or a Mac keeps them all in memory while it listens, and a small board reads them from its card, laid out so that a scan goes through one file from front to back:
+
+| | Tones | 20 Hz slices, in memory | 20 Hz slices, from the card |
+|---|---|---|---|
+| Read once, when the listening begins | next to nothing | 67 MB | 1.2 MB |
+| The first look through the library | 16.5 MB in 740 reads | **nothing** | 65 MB in 4,000 reads |
+| Until a song is named | 49 MB in 3,500 reads | **nothing** | 65 MB in 4,000 reads |
+| 60 s of a song that it doesn't have | 285 MB in 31,000 reads | **nothing** | 650 MB in 40,000 reads |
+| How it reads | the thinnest prints in pieces of 64 KB, then single songs all over two other files | | one file in order, 16 KB at a time; hardly a jump |
+| Memory for the library | 0.5 MB | 69 MB | 4 MB |
+
+Tones read less where nothing is kept in memory: they look at a thin print of every song first, 0.3 KB, and read only the promising ones whole. The price is the jumping about, and files that take eight times the room. 20 Hz slices are small enough to keep them all in memory, and then a search reads nothing. (The tones are counted as phones and Macs used them. A small board looked at fewer songs before it gave up, and read less.)
+
+**Size.**
 
 | | A song of 4 minutes | 50,000 such songs |
 |---|---|---|
 | Tones, the whole print: there is no naming a song without it | 9.0 KB | 450 MB |
-| Slices, the 20 Hz print alone: [enough to name a song](#the-20-hz-print-alone) | **1.3 KB** | **65 MB** |
-| Slices, both prints, as compared above | 11.0 KB | 550 MB |
-| Slices, both prints, the wide one thinned to every 4th sample (not compared above) | 3.8 KB | 190 MB |
-
-To pick the songs worth reading whole, the tones prints also keep a rough print of 0.75 KB a song in memory. Slices have no rough print: a scan goes through the 20 Hz prints themselves, from the card or, where there is room, from memory.
+| Tones, with the rough and the thin print that pick the songs worth reading whole | 10.1 KB | 505 MB |
+| 20 Hz slices | **1.3 KB** | **65 MB** |
+| Slices, both prints, 20 and 160 Hz | 11.0 KB | 550 MB |
+| Slices, both prints, the wide one thinned to every 4th sample | 3.8 KB | 190 MB |
 
 Everything in this comparison was computed, on a Mac that had every answer at once: no real room, microphone or board. 240 songs are a small library, and in a larger one wrong names are likelier.
 
 ### The 20 Hz print alone
 
-Since January 2027 the search names songs nearly as well without the 160 Hz prints, and Tape Deck does without them. Both ways were given the same sound and the same scans of a real library of 39,198 songs: 36 of its songs that the rules weren't chosen with, 42 s from a random place, in each of 12 rooms, from no noise to four times as loud as the music.
+Since January 2027 the search names songs nearly as well without the 160 Hz prints, and Tape Deck no longer makes any. In the comparison above both prints together named 2,430 of 2,880 songs within 70 s, 20 Hz alone 2,426 and the older prints 2,211. With both, the name came within 20 s more often, 1,686 times instead of 1,421. Then both ways were given the same sound and the same scans of a real library of 39,198 songs: 36 of its songs that the rules weren't chosen with, 42 s from a random place, in each of 12 rooms, from no noise to four times as loud as the music.
 
 | | 20 Hz alone | Both prints |
 |---|---|---|
