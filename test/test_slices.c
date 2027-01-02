@@ -293,11 +293,13 @@ int main(void)
         /* as the first kind of print has it: a copy in the library; another transfer of the same tape, which nobody said is one;
          * a remix, half as much alike, which is let go once both are laid on all that was heard: the song itself is named */
         int soon = 0;
-        lib.print[5] = malloc(R * (BLOCKS + 2)); lib.big[5] = lib.big[3]; lib.nb[5] = lib.nb[3]; CHECK(lib.print[5]);
+        lib.print[5] = malloc(R * (BLOCKS + 2)); lib.big[5] = malloc(W * (BLOCKS + 2)); lib.nb[5] = lib.nb[3]; CHECK(lib.print[5] && lib.big[5]);
         for (int kind = 0; kind < 4; kind++) {
             unsigned seed = 31; memcpy(lib.print[5], lib.print[3], R * (size_t)lib.nb[3]);
             const unsigned odds = kind == 0 ? 0 : kind == 1 ? 26 : 110;
             for (int b = 0; b < lib.nb[3]; b++) for (size_t i = 2; i < R; i++) if (rnd(&seed) % 256 < odds) lib.print[5][R * (size_t)b + i] = (uint8_t)rnd(&seed);
+            memcpy(lib.big[5], lib.big[3], W * (size_t)lib.nb[3]);               /* and its wide print as much alike */
+            for (int b = 0; b < lib.nb[3]; b++) for (size_t i = 2; i < W; i++) if (rnd(&seed) % 256 < odds) lib.big[5][W * (size_t)b + i] = (uint8_t)rnd(&seed);
             lib.kin = kind == 3;
             slices_find_t *f = slices_find_create(plan, wide, 6); slices_hit_t hit; int16_t piece[SLICES_RATE]; int named = -1; uint32_t who = 0;
             CHECK(f); slices_find_start(f);
@@ -316,7 +318,37 @@ int main(void)
             CHECK(named == soon && (who == 3 || (kind < 2 && who == 5)));
             slices_find_destroy(f);
         }
-        free(lib.print[5]);
+        free(lib.print[5]); free(lib.big[5]);
+        for (int i = 0; i < SONGS; i++) { free(all[i]); free(lib.print[i]); free(lib.big[i]); }
+    }
+    /* without any noise or echo, wherever between two samples of the narrow print the listening begins: named as soon as can be. Where the song lay midway, the
+     * wide print was once laid on beside it */
+    {
+        enum { SONGS = 4 };
+        slices_plan_t plan, wide;
+        CHECK(slices_plan_make(&plan, 20, 1) && slices_plan_make(&wide, 160, 1));
+        const size_t R = slices_record(plan), W = slices_record(wide);
+        int16_t *all[SONGS]; find_lib_t lib = { .R = R, .W = W };
+        for (int i = 0; i < SONGS; i++) {
+            all[i] = malloc(sizeof(int16_t) * (size_t)N); lib.print[i] = malloc(R * (BLOCKS + 2)); lib.big[i] = malloc(W * (BLOCKS + 2)); CHECK(all[i] && lib.print[i] && lib.big[i]); song(720 + (unsigned)i, all[i], N);
+            lib.nb[i] = print_of(plan, 0, 0, all[i], N, lib.print[i], 0); CHECK(print_of(wide, 0, 0, all[i], N, lib.big[i], 0) == lib.nb[i]);
+        }
+        for (int which = 0; which < SONGS; which++) for (int phase = 0; phase < plan.every; phase += plan.every / 8) {
+            slices_find_t *f = slices_find_create(plan, wide, SONGS); slices_hit_t hit; int named = -1;
+            CHECK(f); slices_find_start(f);
+            for (int sec = 0; sec < 25 && named < 0; sec++) {
+                slices_find_heard(f, all[which] + 4 * SLICES_RATE + phase + sec * SLICES_RATE, SLICES_RATE);
+                if (sec % 5 == 4 && slices_find_part(f)) {
+                    for (int L = 0; L < BLOCKS + 2; L++) for (int i = 0; i < SONGS; i++) if (L < lib.nb[i]) slices_scan_block(slices_find_scan(f), (uint32_t)i, L, lib.print[i] + R * (size_t)L);
+                    slices_find_all(f);
+                }
+                if (slices_find_now(f, find_read, find_wide, &lib, NULL, NULL, &hit) == SLICES_ON) { named = sec + 1; CHECK(hit.song == (unsigned)which); }
+            }
+            if (named != 15) printf("song %d, begun %d samples later: named after %d s\n", which, phase, named);
+            CHECK(named == 15);
+            slices_find_destroy(f);
+        }
+        printf("clean sound, begun anywhere between two samples: named after 15 s\n");
         for (int i = 0; i < SONGS; i++) { free(all[i]); free(lib.print[i]); free(lib.big[i]); }
     }
     /* a song whose first half minute comes again: both places stay until the sound says which one it was, the right one is always among them, and the

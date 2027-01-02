@@ -1105,10 +1105,13 @@ static float find_fit(slices_find_t *f, find_song_t *s, slices_read_t read, void
  * What it has at its place, give or take a sample, less what it usually has away from it: a stretch that is aligned adds, one
  * where the song fits as well elsewhere adds nothing, one where it fits better elsewhere takes away. In spreads: what one
  * stretch of a wrong song that a scan named varies by (0.37, of 120,000). One that adds a spread or more is laid on in the
- * wide print as well, whose samples are 6 ms apart and whose slices lie elsewhere: the tenth of a second around its place,
- * less the tenths beside it up to 0.4 s away, in that print's spreads (0.49). The right song adds 11 and 52 of them at noise
+ * wide print as well, whose samples are 6 ms apart and whose slices lie elsewhere: the 0.15 s around its place, less as much
+ * beside it, three times on either side, in that print's spreads (0.49). Its place is the scan's, not where the narrow print fits best just now:
+ * that is more than 50 ms off in 15 % of the stretches in noise, the scan's in 8 %, and with a tenth of a second the song then lay beside it and
+ * counted against itself. Over 75 ms the scan's is off in 3 %. The right song adds 11 and 52 of them at noise
  * as loud as the music. false: it has ended. */
 #define FIND_OFF 10                          /* samples of the slice either side: half a second */
+#define FIND_BESIDE 3
 static bool find_stretch(slices_find_t *f, find_song_t *s, slices_read_t read, slices_read_t wide, void *arg, float *adds)
 {
     uint8_t rec[FIND_BLOCKS * SCAN_REC];
@@ -1118,25 +1121,27 @@ static bool find_stretch(slices_find_t *f, find_song_t *s, slices_read_t read, s
     if (blocks > FIND_BLOCKS) blocks = FIND_BLOCKS;
     int got = blocks > 0 ? read(arg, s->song, first, blocks, rec) : 0;
     if (got <= 0) return false;
-    float here = 0, away = 0; int best = 0;
+    float here = 0, away = 0;
+    long best = at;                          /* where it fits best */
     for (int o = -FIND_OFF; o <= FIND_OFF; o++) {
-        const float like = slices_fit_near(f->heard, rec, first, got, at + o * every, every / 2 - 1, NULL);
+        long found = at;
+        const float like = slices_fit_near(f->heard, rec, first, got, at + o * every, every / 2 - 1, &found);
         if (o < -1 || o > 1) away += like / (2 * FIND_OFF - 2);
-        else if (like > here) { here = like; best = o; }
+        else if (like > here) { here = like; best = found; }
     }
     float z = (here - away) / 0.37f;
-    if (!f->heard->back) { s->like = here; s->seen = s->shift + best * every; }
+    if (!f->heard->back) { s->like = here; s->seen = (int64_t)best - f->fed; }
     if (wide && f->big) {
         if (z >= 1) {
-            const long mid = at + best * every, step = 2 * every;
-            slices_near(f->big, mid, 4 * step + every + 50, &first, &blocks);
+            const long half = every * 3 / 2, step = 2 * half;
+            slices_near(f->big, at, FIND_BESIDE * step + half + 50, &first, &blocks);
             if (blocks > FIND_WIDE) blocks = FIND_WIDE;
             got = blocks > 0 ? wide(arg, s->song, first, blocks, f->rec) : 0;
             if (got > 0) {
                 here = away = 0;
-                for (int o = -4; o <= 4; o++) {
-                    const float like = slices_fit_near(f->big, f->rec, first, got, mid + o * step, every - 1, NULL);
-                    if (o) away += like / 8; else here = like;
+                for (int o = -FIND_BESIDE; o <= FIND_BESIDE; o++) {
+                    const float like = slices_fit_near(f->big, f->rec, first, got, at + o * step, half - 1, NULL);
+                    if (o) away += like / (2 * FIND_BESIDE); else here = like;
                 }
                 z += (here - away) / 0.49f;
             }
