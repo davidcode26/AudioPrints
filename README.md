@@ -91,11 +91,21 @@ Slices took the place of the [tones prints](#the-older-prints-are-deprecated) in
 | The place in the song, once one is settled on | off by 35 ms; **never the wrong one** of 2,077 | off by **14 ms**; the wrong one 23 times of 2,363 |
 | The last song is let go after the next one begins, no noise / steady noise twice as loud | 13 s / **12 s** | **8 s** / 20 s |
 | Songs that aren't in the library, but one was named (2,868 sessions of 90 s) | **4** | 11 |
-| Bytes for 4 minutes | **9.0 KB** | 11.0 KB, of which a scan needs 1.3 |
 | Making a print, for a second of music, on a Mac | **0.07 ms** | 0.30 ms |
 | Listening, on the same Mac | about the same | about the same |
 
-All of that was computed, on a Mac that had every answer at once: no real room, microphone or board. 240 songs are a small library, and in a larger one wrong names are likelier.
+**Size.** To search a library and to hold songs of other devices, slices need a seventh of the bytes. With the wide print for the closer look, which was used above, they need a fifth more:
+
+| | A song of 4 minutes | 50,000 such songs |
+|---|---|---|
+| Tones, the whole print: there is no naming a song without it | 9.0 KB | 450 MB |
+| Slices, the 20 Hz print alone: enough to name a song, after a little more listening | **1.3 KB** | **65 MB** |
+| Slices, both prints, as compared above | 11.0 KB | 550 MB |
+| Slices, both prints, the wide one thinned to every 4th sample (not compared above) | 3.8 KB | 190 MB |
+
+To pick the songs worth reading whole, the tones prints also keep a rough print of 0.75 KB a song in memory. Slices have no rough print: a scan goes through the 20 Hz prints themselves, from the card or, where there is room, from memory.
+
+Everything in this comparison was computed, on a Mac that had every answer at once: no real room, microphone or board. 240 songs are a small library, and in a larger one wrong names are likelier.
 
 **Limits that are part of the design:**
 
